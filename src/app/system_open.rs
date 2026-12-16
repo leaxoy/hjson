@@ -1,44 +1,52 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::http_client::Url;
-use gpui_kit::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{AppContext as _, AsyncApp, Bounds, Entity, WindowBounds, WindowOptions, px, size};
 
 use super::{AppWindows, HJsonApp};
 
 /// Create the main viewer, including when an OS open request arrives after
 /// the previous window was closed.
-pub fn open_window(cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(1280.), px(860.)), cx);
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(900.), px(600.))),
-        ..Default::default()
-    };
+/// Returns once the window is ready to open documents.
+pub async fn open_window(cx: &mut AsyncApp) -> Entity<HJsonApp> {
+    cx.update(|cx| {
+        let bounds = Bounds::centered(None, size(px(1280.), px(860.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(900.), px(600.))),
+            ..Default::default()
+        };
 
-    gpui_kit::open_window(options, cx, |window, cx| {
-        window.set_window_title("HJson — JSON Viewer");
-        crate::views::settings::apply_appearance(Some(window), cx);
-        window
-            .observe_window_appearance(|window, cx| {
-                crate::views::settings::apply_appearance(Some(window), cx);
-            })
-            .detach();
-        cx.new(|cx| HJsonApp::new(window, cx))
+        gpui_kit::open_window(options, cx, |window, cx| {
+            window.set_window_title("HJson — JSON Viewer");
+            crate::views::settings::apply_appearance(Some(window), cx);
+            window
+                .observe_window_appearance(|window, cx| {
+                    crate::views::settings::apply_appearance(Some(window), cx);
+                })
+                .detach();
+            cx.new(|cx| HJsonApp::new(window, cx))
+        })
     })
-    .expect("failed to open window");
+    .await
+    .expect("failed to open window")
+    .1
 }
 
 /// Handle local file URLs delivered by the OS. URL decoding preserves spaces,
 /// Unicode and literal percent signs in filenames; remote URLs are ignored.
-pub fn open_external_urls(urls: Vec<String>, cx: &mut App) {
+/// Await this before handling the next file-open event.
+pub async fn open_external_urls(urls: Vec<String>, cx: &mut AsyncApp) {
     open_external_paths(
         urls.iter().filter_map(|url| json_file_url(url)).collect(),
         cx,
-    );
+    )
+    .await;
 }
 
 /// Open only JSON paths from launch arguments or native file-open events.
-pub fn open_external_paths(paths: Vec<PathBuf>, cx: &mut App) {
+/// Returns once any new window is ready and the files have been opened.
+pub async fn open_external_paths(paths: Vec<PathBuf>, cx: &mut AsyncApp) {
     let paths: Vec<_> = paths
         .into_iter()
         .filter(|path| is_json_path(path))
@@ -47,30 +55,34 @@ pub fn open_external_paths(paths: Vec<PathBuf>, cx: &mut App) {
         return;
     }
 
-    let active = cx.active_window();
-    let app = cx.try_global::<AppWindows>().and_then(|windows| {
-        windows
-            .0
-            .iter()
-            .rev()
-            .filter(|(_, app)| app.upgrade().is_some())
-            .find(|(window, _)| Some(*window) == active)
-            .or_else(|| {
-                windows
-                    .0
-                    .iter()
-                    .rev()
-                    .find(|(_, app)| app.upgrade().is_some())
-            })
-            .map(|(_, app)| app.clone())
+    let app = cx.update(|cx| {
+        let active = cx.active_window();
+        cx.try_global::<AppWindows>().and_then(|windows| {
+            windows
+                .0
+                .iter()
+                .rev()
+                .filter(|(_, app)| app.upgrade().is_some())
+                .find(|(window, _)| Some(*window) == active)
+                .or_else(|| {
+                    windows
+                        .0
+                        .iter()
+                        .rev()
+                        .find(|(_, app)| app.upgrade().is_some())
+                })
+                .map(|(_, app)| app.clone())
+        })
     });
-    let app = app.unwrap_or_else(|| {
-        open_window(cx);
-        cx.global::<AppWindows>().0.last().unwrap().1.clone()
-    });
-    let _ = app.update_in(cx, |app, window, cx| {
-        window.activate_window();
-        app.open_paths(paths, cx);
+    let app = match app {
+        Some(app) => app,
+        None => open_window(cx).await.downgrade(),
+    };
+    cx.update(|cx| {
+        let _ = app.update_in(cx, |app, window, cx| {
+            window.activate_window();
+            app.open_paths(paths, cx);
+        });
     });
 }
 
