@@ -50,7 +50,9 @@ pub(crate) fn init() {
         .unwrap_or_default();
     settings().set(s);
     // Only the language preference changes locale; rendering never writes it.
-    effect(move || { settings().with(|s| s.language).apply(); });
+    effect(move || {
+        settings().with(|s| s.language).apply();
+    });
     effect(move || {
         settings().with(|s| {
             set_color_scheme(match s.appearance {
