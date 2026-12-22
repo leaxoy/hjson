@@ -1,7 +1,7 @@
 {
   "name": "HJson",
   "id": "com.leaxoy.hjson",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "rust": ".",
   "root": "App",
   "icon": "resources/icon.svg",

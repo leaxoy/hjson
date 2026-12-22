@@ -1,7 +1,7 @@
 /// Built-in sample shown on the home page, exercising every JSON type.
 pub const TEXT: &str = r##"{
   "name": "hjson-viewer",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "repository": null,
   "keywords": ["json", "viewer", "nsh", "rust"],
