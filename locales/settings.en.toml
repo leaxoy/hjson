@@ -1,10 +1,13 @@
 [settings]
 appearance = "Appearance"
 appearance_desc = "Pin light or dark mode, or follow the system"
+liquid_glass = "Liquid Glass"
+liquid_glass_desc = "One setting for toolbars, sidebars and tooltips. Native glass on macOS 26+, blur on older macOS; JSON stays opaque."
 font = "Monospace font"
 font_desc = "The font the JSON preview uses"
 font_hint = "Installed monospace fonts only"
 font_follow_system = "Follow system (monospace)"
+font_search = "Search fonts"
 font_size = "JSON font size"
 font_size_desc = "Applied live to the raw panel and both diff columns"
 lang_auto = "Follow system"

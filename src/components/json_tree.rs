@@ -1,29 +1,6 @@
-use crate::json_model::{FlatNode, JsonTree, JsonType, hints};
-use crate::tr;
-use gpui_kit::assets::IconName;
-use gpui_kit::base::{
-    ScrollBounce,
-    actions::{Confirm, SelectDown, SelectLeft, SelectRight, SelectUp},
-};
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, h_flex,
-    list::ListItem,
-    menu::{ContextMenuExt as _, PopupMenu},
-    scroll::ScrollableElement as _,
-};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{
-    App, Context, FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ListState,
-    ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, list, px,
-};
-use std::{collections::HashSet, ops::Range, rc::Rc, sync::Arc};
+use crate::json_model::{FlatNode, JsonTree, JsonType};
 
-const INDENT_PX: f32 = 16.0;
-
-pub const TREE_CONTEXT: &str = "Tree";
-pub const LIST_OVERDRAW_PX: f32 = 400.0;
-pub const ROW_PADDING_PX: f32 = 8.0;
+use std::{collections::HashSet, ops::Range};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TreeRow {
@@ -47,14 +24,6 @@ pub fn tree_list_splice<T: Eq>(old: &[T], new: &[T]) -> (Range<usize>, usize) {
         .take_while(|(old, new)| old == new)
         .count();
     (prefix..old.len() - suffix, new.len() - prefix - suffix)
-}
-
-fn node_label(doc: &JsonTree, id: usize) -> SharedString {
-    let n = &doc.nodes[id];
-    match (&n.key, &n.summary) {
-        (Some(k), _) => format!("{k}: {}", n.summary).into(),
-        (None, summary) => summary.clone().into(),
-    }
 }
 
 fn tree_child_ids(doc: &JsonTree, id: usize, sort_keys: bool) -> Vec<usize> {
@@ -139,284 +108,88 @@ pub fn build_tree_rows(
     (rows, hits)
 }
 
-/// Icon + color for each JSON type. The mode keeps the light/dark choice named
-/// instead of passing raw booleans through render code.
-pub fn type_icon(t: JsonType) -> IconName {
-    match t {
-        JsonType::Object => IconName::Braces,
-        JsonType::Array => IconName::Brackets,
-        JsonType::String => IconName::Quote,
-        JsonType::Number => IconName::Hash,
-        JsonType::Bool => IconName::ToggleRight,
-        JsonType::Null => IconName::CircleMinus,
+/// Adapts the existing JSON filter/order policy to NSH's hierarchical Tree items.
+/// Expansion is deliberately left to Tree, not baked into its item model.
+pub fn build_tree_items(
+    doc: &JsonTree,
+    query: Option<&str>,
+    sort_keys: bool,
+) -> (Vec<nsh_base::TreeItem>, usize) {
+    let containers = doc
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(id, n)| (!n.children.is_empty()).then_some(id))
+        .collect();
+    let (rows, hits) = build_tree_rows(doc, query, &containers, sort_keys);
+    let mut children: Vec<Vec<nsh_base::TreeItem>> = vec![Vec::new(); doc.nodes.len()];
+    let mut roots = Vec::new();
+    for row in rows.into_iter().rev() {
+        let node = &doc.nodes[row.node_id];
+        let key = node
+            .key
+            .clone()
+            .or_else(|| node.index.map(|i| format!("[{i}]")))
+            .unwrap_or("$".into());
+        let item =
+            nsh_base::TreeItem::new(row.node_id.to_string(), format!("{key}: {}", node.summary))
+                .expandable(!node.children.is_empty())
+                .children(std::mem::take(&mut children[row.node_id]).into_iter().rev());
+        if let Some(parent) = node.parent {
+            children[parent].push(item);
+        } else {
+            roots.push(item);
+        }
     }
-}
-
-pub fn type_color(t: JsonType, mode: crate::syntax::SyntaxMode) -> gpui_kit::Rgba {
-    use crate::syntax::SyntaxMode::{Dark, Light};
-    gpui_kit::rgb(match (t, mode) {
-        (JsonType::Object, Dark) => 0x7AA2F7,
-        (JsonType::Object, Light) => 0x0550AE,
-        (JsonType::Array, Dark) => 0xE0AF68,
-        (JsonType::Array, Light) => 0x953800,
-        (JsonType::String, Dark) => 0x9ECE6A,
-        (JsonType::String, Light) => 0x116329,
-        (JsonType::Number, Dark) => 0x7DCFFF,
-        (JsonType::Number, Light) => 0x0969DA,
-        (JsonType::Bool, Dark) => 0xBB9AF7,
-        (JsonType::Bool, Light) => 0x8250DF,
-        (JsonType::Null, Dark) => 0x737CA5,
-        (JsonType::Null, Light) => 0x59636E,
-    })
-}
-
-pub type TreeNodeActivateHandler = Rc<dyn Fn(usize, &mut Window, &mut App) + 'static>;
-pub type TreeActionHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
-pub type TreeContextMenuHandler =
-    Rc<dyn Fn(usize, PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static>;
-
-pub struct JsonTreeViewProps {
-    pub doc: Arc<JsonTree>,
-    pub rows: Rc<Vec<TreeRow>>,
-    pub selected_node: Option<usize>,
-    pub list_state: ListState,
-    pub focus_handle: FocusHandle,
-    pub empty_message: SharedString,
-    pub on_activate: Option<TreeNodeActivateHandler>,
-    pub on_context_menu: Option<TreeContextMenuHandler>,
-    pub on_select_up: Option<TreeActionHandler>,
-    pub on_select_down: Option<TreeActionHandler>,
-    pub on_select_left: Option<TreeActionHandler>,
-    pub on_select_right: Option<TreeActionHandler>,
-    pub on_confirm: Option<TreeActionHandler>,
-}
-
-pub struct JsonTreeView {
-    props: JsonTreeViewProps,
-}
-
-impl JsonTreeView {
-    pub fn new(props: JsonTreeViewProps) -> Self {
-        Self { props }
-    }
-}
-
-impl RenderOnce for JsonTreeView {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        let props = self.props;
-        if props.rows.is_empty() {
-            return crate::components::chrome::empty_state(
-                IconName::SearchX,
-                props.empty_message,
-                None,
-            );
-        }
-
-        let list_state = props.list_state.clone();
-        let rows = props.rows.clone();
-        let doc = props.doc.clone();
-        let selected_node = props.selected_node;
-        let on_activate = props.on_activate.clone();
-        let on_context_menu = props.on_context_menu.clone();
-        let row_list = list(list_state.clone(), move |ix, window, cx| {
-            let Some(row) = rows.get(ix).copied() else {
-                return div().into_any_element();
-            };
-            let label = node_label(&doc, row.node_id);
-            let folder = !doc.nodes[row.node_id].children.is_empty();
-
-            let mut item = div()
-                .id(("tree-row", ix))
-                .role(Role::TreeItem)
-                .aria_label(label)
-                .aria_selected(selected_node == Some(row.node_id))
-                .when(folder, |this| this.aria_expanded(row.expanded))
-                .child(
-                    JsonTreeRowView::new(JsonTreeRowViewProps {
-                        ix,
-                        row,
-                        doc: doc.clone(),
-                        selected_node,
-                    })
-                    .render(window, cx),
-                );
-            if let Some(on_activate) = on_activate.clone() {
-                item = item.on_click(move |_, window, cx| {
-                    on_activate(row.node_id, window, cx);
-                });
-            }
-            if let Some(on_context_menu) = on_context_menu.clone() {
-                return item
-                    .context_menu(move |menu, window, cx| {
-                        on_context_menu(row.node_id, menu, window, cx)
-                    })
-                    .into_any_element();
-            }
-            item.into_any_element()
-        })
-        .size_full()
-        .min_h_0();
-
-        let mut tree = div()
-            .id("tree-list")
-            .role(Role::Tree)
-            .size_full()
-            .min_h_0()
-            .key_context(TREE_CONTEXT)
-            .track_focus(&props.focus_handle);
-        if let Some(on_select_up) = props.on_select_up {
-            tree = tree.on_action(move |_: &SelectUp, window, cx| on_select_up(window, cx));
-        }
-        if let Some(on_select_down) = props.on_select_down {
-            tree = tree.on_action(move |_: &SelectDown, window, cx| on_select_down(window, cx));
-        }
-        if let Some(on_select_left) = props.on_select_left {
-            tree = tree.on_action(move |_: &SelectLeft, window, cx| on_select_left(window, cx));
-        }
-        if let Some(on_select_right) = props.on_select_right {
-            tree = tree.on_action(move |_: &SelectRight, window, cx| on_select_right(window, cx));
-        }
-        if let Some(on_confirm) = props.on_confirm {
-            tree = tree.on_action(move |_: &Confirm, window, cx| on_confirm(window, cx));
-        }
-
-        tree.child(ScrollBounce::new(
-            "tree-scroll-bounce",
-            &list_state,
-            row_list,
-        ))
-        .vertical_scrollbar(&list_state)
-        .into_any_element()
-    }
-}
-
-struct JsonTreeRowViewProps {
-    pub ix: usize,
-    pub row: TreeRow,
-    pub doc: Arc<JsonTree>,
-    pub selected_node: Option<usize>,
-}
-
-struct JsonTreeRowView {
-    props: JsonTreeRowViewProps,
-}
-
-impl JsonTreeRowView {
-    fn new(props: JsonTreeRowViewProps) -> Self {
-        Self { props }
-    }
-}
-
-impl RenderOnce for JsonTreeRowView {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let props = self.props;
-        let theme = cx.theme();
-        let node_id = props.row.node_id;
-        let node = &props.doc.nodes[node_id];
-        let color = type_color(node.typ, crate::syntax::SyntaxMode::current(cx));
-        // The tree shows JSON text too, so it uses the same mono font setting.
-        let settings = crate::views::settings::settings(cx);
-        let mono = settings.mono_family(cx);
-        let json_font_size = settings.json_font();
-        let row_height = settings.row_height();
-
-        let mut label = h_flex()
-            .w_full()
-            .items_start()
-            .gap_1p5()
-            .min_w_0()
-            .text_size(px(json_font_size))
-            .line_height(px(row_height))
-            .font_family(mono);
-        label = label.child(
-            div()
-                .h(px(row_height))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .child(Icon::new(type_icon(node.typ)).small().text_color(color)),
-        );
-        if let Some(key) = &node.key {
-            label = label.child(
-                div()
-                    .flex_shrink_0()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.foreground)
-                    .child(key.clone()),
-            );
-            label = label.child(
-                div()
-                    .whitespace_nowrap()
-                    .text_color(theme.muted_foreground)
-                    .child(":"),
-            );
-        } else if let Some(i) = node.index {
-            label = label.child(
-                div()
-                    .whitespace_nowrap()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("[{i}]")),
-            );
-        }
-        label = label.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .whitespace_normal()
-                .text_color(color)
-                .child(node.summary.clone()),
-        );
-        if let Some(hint) = hints::timestamp_hint(&props.doc, node_id) {
-            label = label.child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_size(px((json_font_size - 2.0).max(9.0)))
-                    .text_color(theme.muted_foreground)
-                    .child(format!("· {hint}")),
-            );
-        }
-        if let Some(kind) = child_count_unit(node.typ, node.children.len()) {
-            label = label.child(
-                div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_size(px((json_font_size - 2.0).max(9.0)))
-                    .text_color(theme.muted_foreground)
-                    .child(format!("· {kind}")),
-            );
-        }
-
-        ListItem::new(props.ix)
-            .selected(props.selected_node == Some(node_id))
-            .w_full()
-            .rounded_sm()
-            .pl(px(12. + props.row.depth as f32 * INDENT_PX))
-            .pr_2()
-            .items_start()
-            .child(label)
-    }
-}
-
-/// The muted "· N keys / · N items" suffix on a container row, or `None` when
-/// the node has no children or isn't one of the two containers.
-///
-/// English inflects the noun for one, Chinese does not, so the count picks the
-/// key rather than the language picking a plural rule.
-fn child_count_unit(typ: JsonType, count: usize) -> Option<SharedString> {
-    let count_str = count.to_string();
-    match typ {
-        JsonType::Object if count == 1 => Some(tr!("1 key")),
-        JsonType::Object => Some(tr!("%{count} keys", count = count_str)),
-        JsonType::Array if count == 1 => Some(tr!("1 item")),
-        JsonType::Array => Some(tr!("%{count} items", count = count_str)),
-        _ => None,
-    }
+    roots.reverse();
+    (roots, hits)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nsh_tree_items_keep_hierarchy_order_and_stable_ids() {
+        let doc = JsonTree::parse(r#"{"z":0,"items":[{"b":2,"a":1},3],"a":1}"#).unwrap();
+        let (items, hits) = build_tree_items(&doc, None, true);
+        assert_eq!(hits, 0);
+        assert_eq!(items[0].id, "0");
+        let children = &items[0].children;
+        assert!(children[0].label.starts_with("a:"));
+        assert!(children[1].label.starts_with("items:"));
+        assert!(children[2].label.starts_with("z:"));
+        let array = &children[1].children;
+        assert!(array[0].label.starts_with("[0]:"));
+        assert!(array[1].label.starts_with("[1]:"));
+        assert!(array[0].children[0].label.starts_with("a:"));
+        let id = array[0].children[0].id.parse::<usize>().unwrap();
+        assert_eq!(doc.json_path(id), "$.items[0].a");
+        let (unsorted, _) = build_tree_items(&doc, None, false);
+        assert!(unsorted[0].children[0].label.starts_with("z:"));
+    }
+
+    #[test]
+    fn nsh_tree_filter_keeps_ancestors_and_handles_no_matches() {
+        let doc = JsonTree::parse(r#"{"nested":{"target":42,"other":1},"unrelated":2}"#).unwrap();
+        let (items, hits) = build_tree_items(&doc, Some("TARGET".to_lowercase().as_str()), true);
+        assert_eq!(hits, 1);
+        assert_eq!(items[0].children.len(), 1);
+        assert!(items[0].children[0].label.starts_with("nested:"));
+        assert_eq!(items[0].children[0].children.len(), 1);
+        assert!(
+            items[0].children[0].children[0]
+                .label
+                .starts_with("target:")
+        );
+        assert!(build_tree_items(&doc, Some("missing"), true).0.is_empty());
+        for text in ["null", "{}", "[]", "42"] {
+            let doc = JsonTree::parse(text).unwrap();
+            let (items, _) = build_tree_items(&doc, None, true);
+            assert_eq!(items.len(), 1);
+            assert!(items[0].children.is_empty());
+        }
+    }
 
     fn all_containers(doc: &JsonTree) -> HashSet<usize> {
         doc.nodes

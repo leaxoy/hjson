@@ -40,7 +40,7 @@ pub(crate) enum DiffKind {
 
 impl DiffKind {
     /// Gutter glyph drawn at the anchored lines.
-    pub(super) fn glyph(self) -> &'static str {
+    pub(crate) fn glyph(self) -> &'static str {
         match self {
             Self::Added => "+",
             Self::Removed => "−",
@@ -49,7 +49,7 @@ impl DiffKind {
         }
     }
 
-    pub(super) fn label(self) -> gpui_kit::SharedString {
+    pub(crate) fn label(self) -> nsh_core::prelude::SharedString {
         match self {
             Self::Added => tr!("Added"),
             Self::Removed => tr!("Removed"),
@@ -62,18 +62,18 @@ impl DiffKind {
 /// One difference between the two documents. Subtrees count as a single
 /// entry, anchored at the first line of the subtree on each side.
 #[derive(Clone, Debug)]
-pub(super) struct DiffEntry {
-    pub(super) kind: DiffKind,
+pub(crate) struct DiffEntry {
+    pub(crate) kind: DiffKind,
     /// JSONPath of the differing node, e.g. `$.items[3].age`.
-    pub(super) path: String,
+    pub(crate) path: String,
     /// 0-based line in A's pretty text (`None` for Added).
-    pub(super) a_line: Option<usize>,
+    pub(crate) a_line: Option<usize>,
     /// 0-based line in B's pretty text (`None` for Removed).
-    pub(super) b_line: Option<usize>,
+    pub(crate) b_line: Option<usize>,
     /// Compact JSON of the value on A (`""` for Added).
-    pub(super) old: String,
+    pub(crate) old: String,
     /// Compact JSON of the value on B (`""` for Removed).
-    pub(super) new: String,
+    pub(crate) new: String,
 }
 
 impl DiffEntry {
@@ -125,10 +125,10 @@ fn locate<'a>(root: &'a Value, ptr: &Pointer, shift: usize) -> (String, Option<&
 }
 
 /// Result of comparing two documents.
-pub(super) struct DiffOutput {
-    pub(super) pretty_a: String,
-    pub(super) pretty_b: String,
-    pub(super) entries: Vec<DiffEntry>,
+pub(crate) struct DiffOutput {
+    pub(crate) pretty_a: String,
+    pub(crate) pretty_b: String,
+    pub(crate) entries: Vec<DiffEntry>,
 }
 
 /// Compare two JSON texts. Caller handles parse errors first (the config page
@@ -142,7 +142,7 @@ fn diff(a_text: &str, b_text: &str) -> DiffOutput {
 
 /// Compare two values without field exemptions.
 #[cfg(test)]
-pub(super) fn diff_values(a: &Value, b: &Value) -> DiffOutput {
+pub(crate) fn diff_values(a: &Value, b: &Value) -> DiffOutput {
     diff_values_with_ignored(a, b, &BTreeSet::new())
 }
 
@@ -167,7 +167,7 @@ fn without_ignored_fields(value: &Value, ignored: &BTreeSet<String>) -> Value {
     }
 }
 
-pub(super) fn diff_values_with_ignored(
+pub(crate) fn diff_values_with_ignored(
     a: &Value,
     b: &Value,
     ignored: &BTreeSet<String>,

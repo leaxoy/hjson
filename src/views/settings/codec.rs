@@ -1,15 +1,12 @@
 use super::model::Settings;
 use crate::i18n::Language;
-use gpui_kit::SharedString;
 use serde::{Deserialize, Deserializer};
 
-pub(super) fn font_family<'de, D>(deserializer: D) -> Result<Option<SharedString>, D::Error>
+pub(super) fn font_family<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    Ok(Option::<String>::deserialize(deserializer)?
-        .filter(|font| !font.is_empty())
-        .map(SharedString::from))
+    Ok(Option::<String>::deserialize(deserializer)?.filter(|font| !font.is_empty()))
 }
 
 pub(super) fn font_size<'de, D>(deserializer: D) -> Result<f32, D::Error>
@@ -51,14 +48,14 @@ where
         .unwrap_or_default())
 }
 
-pub(super) fn syntax_dark<'de, D>(deserializer: D) -> Result<SharedString, D::Error>
+pub(super) fn syntax_dark<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: Deserializer<'de>,
 {
     syntax_theme_or_default(deserializer, Settings::default().syntax_dark)
 }
 
-pub(super) fn syntax_light<'de, D>(deserializer: D) -> Result<SharedString, D::Error>
+pub(super) fn syntax_light<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -79,22 +76,19 @@ where
         .unwrap_or(default))
 }
 
-fn syntax_theme_or_default<'de, D>(
-    deserializer: D,
-    default: SharedString,
-) -> Result<SharedString, D::Error>
+fn syntax_theme_or_default<'de, D>(deserializer: D, default: String) -> Result<String, D::Error>
 where
     D: Deserializer<'de>,
 {
     Ok(Option::<String>::deserialize(deserializer)?
         .filter(|name| crate::syntax::find(name).is_some())
-        .map(SharedString::from)
         .unwrap_or(default))
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::model::{Appearance, Settings};
+
     use super::*;
 
     #[test]
@@ -143,6 +137,24 @@ mod tests {
     }
 
     #[test]
+    fn liquid_glass_defaults_off_and_round_trips_without_changing_old_settings() {
+        let old: Settings =
+            serde_json::from_str(r#"{"language":"zh","appearance":"dark"}"#).unwrap();
+        assert!(!old.liquid_glass);
+        assert_eq!(old.language, Language::Chinese);
+        assert_eq!(old.appearance, Appearance::Dark);
+        for enabled in [false, true] {
+            let settings = Settings {
+                liquid_glass: enabled,
+                ..old.clone()
+            };
+            let json = serde_json::to_value(&settings).unwrap();
+            assert_eq!(json["liquid_glass"], enabled);
+            assert_eq!(serde_json::from_value::<Settings>(json).unwrap(), settings);
+        }
+    }
+
+    #[test]
     fn writes_stable_keys() {
         let defaults = serde_json::to_value(Settings::default()).unwrap();
         assert!(defaults["font_family"].is_null());
@@ -150,7 +162,7 @@ mod tests {
         assert_eq!(defaults["language"], "en");
 
         let settings = Settings {
-            font_family: Some(SharedString::from("Menlo")),
+            font_family: Some(String::from("Menlo")),
             appearance: Appearance::Dark,
             language: Language::Chinese,
             ..Settings::default()

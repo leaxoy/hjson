@@ -1,336 +1,232 @@
-use super::{FetchUrl, HJsonApp, ManualInput, OpenFile, OpenSample, PasteJson};
-use crate::components::chrome;
-use crate::components::source_menu::{LoadMethod, LoadTarget, open_manual_dialog, open_url_dialog};
-use crate::document::{LoadedDocument, SourceKind};
-use crate::error::{AppError, Status};
-use crate::tr;
-use gpui_kit::component::separator::Separator;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable as _, h_flex, v_flex};
-use gpui_kit::{
-    AnyElement, App, Context, Image, ImageFormat, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    WeakEntity, Window, div, img, px,
+//! Home is a presentation component: import actions are handled by its parent.
+use super::*;
+use crate::components::{
+    chrome,
+    icons::Icon,
+    source_menu::{self, LoadMethod},
 };
-use std::sync::{Arc, OnceLock};
 
-/// One home tab: the OK-JSON-style import page. The documents it opens and the
-/// session history both belong to the app, so any tab can hand a document to
-/// the sidebar.
-pub struct HomeView {
-    app: WeakEntity<HJsonApp>,
-    status: Option<Status>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PropEnum)]
+pub(super) enum ImportAction {
+    #[default]
+    Clipboard,
+    Url,
+    File,
+    Manual,
+    Sample,
 }
 
-impl HomeView {
-    pub(super) fn new(app: WeakEntity<HJsonApp>) -> Self {
-        Self { app, status: None }
-    }
+#[derive(Event)]
+pub(super) enum HomePageEvent {
+    Import(ImportAction),
+}
 
-    /// Success notes stay on the page's status line; failures pop up as
-    /// notifications so they cannot be missed.
-    pub(super) fn set_status(&mut self, ok: bool, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.status = chrome::inline_success_or_notify_failure(ok, text, cx)
-            .map(|text| Status::from_parts(true, text));
-    }
+#[derive(Clone, PartialEq, Props)]
+struct HomeActionProps {
+    #[prop(default = Icon::Home)]
+    icon: Icon,
+    label: Prop<SharedString>,
+    shortcut: Prop<SharedString>,
+}
 
-    /// Hand a loaded document to the app: the active home tab turns into the
-    /// document.
-    fn submit(
-        &mut self,
-        document: LoadedDocument,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<u64, String> {
-        let outcome = match self
-            .app
-            .update(cx, move |app, cx| app.open_document(document, window, cx))
-        {
-            Ok(id) => Ok(id),
-            Err(err) => Err(err.to_string()),
-        };
-        match outcome {
-            Ok(id) => {
-                self.status = None;
-                Ok(id)
-            }
-            Err(err) => {
-                self.set_status(false, AppError::parse(err.as_str()).message(), cx);
-                Err(err)
-            }
+#[derive(Event)]
+enum HomeActionEvent {
+    Press,
+}
+
+#[component]
+fn HomeAction(props: HomeActionProps, cx: Scope<HomeActionEvent>) -> impl IntoElement {
+    let icon = props.icon;
+    nsh_base::button()
+        .test_id(&format!("home-action-{}", icon.glyph().name()))
+        .h(px(44.))
+        .justify_center()
+        .px(px(16.))
+        .app_class("hover:bg-secondary")
+        .on_press(move || cx.emit(HomeActionEvent::Press))
+        .child(
+            chrome::row()
+                .test_id(&format!("home-action-content-{}", icon.glyph().name()))
+                .gap(px(12.))
+                .child(
+                    nsh_icon::icon(icon.glyph())
+                        .text_color(move || rgb(if dark() { 0x79c0ff } else { 0x0550ae })),
+                )
+                .child(text(props.label).text_size(px(13.)))
+                .child(chrome::spacer())
+                .child(chrome::stat(props.shortcut)),
+        )
+}
+
+#[component]
+pub(super) fn HomePage(cx: Scope<HomePageEvent>) -> impl IntoElement {
+    let apple = apple_keys();
+    let mut imports = view()
+        .w(px(440.))
+        .max_w(percentage(100.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(chrome::border)
+        .overflow_hidden();
+    let actions = [
+        (
+            Icon::Clipboard,
+            crate::i18n::ui_tr!("Paste JSON") as fn() -> SharedString,
+            "⌘⇧V",
+            "Ctrl+Shift+V",
+            ImportAction::Clipboard,
+        ),
+        (
+            Icon::Globe,
+            crate::i18n::ui_tr!("Fetch from URL"),
+            "⌘L",
+            "Ctrl+L",
+            ImportAction::Url,
+        ),
+        (
+            Icon::File,
+            crate::i18n::ui_tr!("Open file"),
+            "⌘O",
+            "Ctrl+O",
+            ImportAction::File,
+        ),
+        (
+            Icon::Pencil,
+            crate::i18n::ui_tr!("Manual input"),
+            "⌘I",
+            "Ctrl+I",
+            ImportAction::Manual,
+        ),
+        (
+            Icon::Sample,
+            crate::i18n::ui_tr!("Sample document"),
+            "⌘⇧S",
+            "Ctrl+Shift+S",
+            ImportAction::Sample,
+        ),
+    ];
+    for (index, (icon, label, mac, other, action)) in actions.into_iter().enumerate() {
+        if index != 0 {
+            imports = imports.child(separator());
         }
-    }
-
-    pub fn open_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.apply_load((), LoadMethod::Clipboard, window, cx);
-    }
-
-    pub fn open_manual(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.apply_load((), LoadMethod::Manual(text.to_string()), window, cx);
-    }
-
-    /// Ask for a URL in a modal, then fetch it. The dialog lives in
-    /// [`crate::components::source_menu`] so it is the same one the diff and document view toolbars
-    /// open.
-    fn open_url_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let target = cx.entity().downgrade();
-        open_url_dialog(&target, (), None, window, cx);
-    }
-
-    /// Ask for raw JSON in a modal, then parse it.
-    fn open_manual_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let target = cx.entity().downgrade();
-        open_manual_dialog(&target, (), window, cx);
-    }
-
-    pub fn open_sample(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.apply_load((), LoadMethod::Sample, window, cx);
-    }
-
-    pub fn open_doc(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        self.apply_load((), LoadMethod::History(id), window, cx);
-    }
-
-    pub fn fetch_url(
-        &mut self,
-        url: String,
-        custom_title: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.apply_load(
-            (),
-            LoadMethod::FetchUrl {
-                url,
-                title: custom_title,
-            },
-            window,
-            cx,
+        imports = imports.child(
+            home_action()
+                .icon(icon)
+                .label(label)
+                .shortcut(if apple { mac } else { other })
+                .on_press(move || cx.emit(HomePageEvent::Import(action))),
         );
     }
-
-    pub fn pick_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.apply_load((), LoadMethod::PickFile, window, cx);
-    }
-}
-
-impl LoadTarget for HomeView {
-    type Slot = ();
-
-    fn history_app(&self) -> Option<&WeakEntity<HJsonApp>> {
-        Some(&self.app)
-    }
-
-    fn load_started(&mut self, _slot: (), method: &LoadMethod, cx: &mut Context<Self>) {
-        if let LoadMethod::FetchUrl { url, .. } = method {
-            self.status = Some(Status::success(
-                tr!("Requesting %{url} …", url = url.clone()).to_string(),
-            ));
-            cx.notify();
-        }
-    }
-
-    fn load_succeeded(
-        &mut self,
-        _slot: (),
-        method: LoadMethod,
-        document: LoadedDocument,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let loaded_url = document.url.clone().unwrap_or_default();
-        if self.submit(document, window, cx).is_err() {
-            return;
-        }
-        match method {
-            LoadMethod::FetchUrl { .. } => {
-                self.set_status(true, tr!("Loaded %{url}", url = loaded_url).to_string(), cx);
-            }
-            LoadMethod::PickFile => self.set_status(true, tr!("File opened"), cx),
-            _ => {}
-        }
-    }
-
-    fn load_failed(&mut self, _slot: (), error: AppError, cx: &mut Context<Self>) {
-        self.set_status(false, error.message(), cx);
-    }
-}
-
-impl Render for HomeView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_home(window, cx)
-    }
-}
-
-impl HomeView {
-    /// OK-JSON-style home: the app icon over the centered list of import
-    /// actions. History is a sidebar of its own now (`⌘⇧H`), so this page stays
-    /// about one thing — getting a document in.
-    fn render_home(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-
-        // ---- brand ----
-        // The app icon, centered over the import list.
-        let header = h_flex()
-            .w_full()
-            .justify_center()
-            .pb_2()
-            .child(img(app_icon()).size_24());
-
-        // ---- import actions ----
-        // The five ways in, as one centered vertical list of button-links. Every
-        // row hands off to the same methods the toolbar's load menu uses, so the
-        // two entry points stay in step.
-        let import_list = v_flex()
-            .w_full()
-            .max_w(px(440.))
-            .self_center()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .overflow_hidden()
-            .child(action_row(
-                "paste-clipboard",
-                SourceKind::Clipboard,
-                tr!("Paste JSON"),
-                chrome::kbd_hint(&PasteJson, "⌘⇧V", window, cx),
-                cx.listener(|this, _, window, cx| this.open_clipboard(window, cx)),
-                cx,
-            ))
-            .child(Separator::horizontal())
-            .child(action_row(
-                "open-url",
-                SourceKind::Url,
-                tr!("Fetch from URL"),
-                chrome::kbd_hint(&FetchUrl, "⌘L", window, cx),
-                cx.listener(|this, _, window, cx| this.open_url_dialog(window, cx)),
-                cx,
-            ))
-            .child(Separator::horizontal())
-            .child(action_row(
-                "open-file",
-                SourceKind::File,
-                tr!("Open file"),
-                chrome::kbd_hint(&OpenFile, "⌘O", window, cx),
-                cx.listener(|this, _, window, cx| this.pick_file(window, cx)),
-                cx,
-            ))
-            .child(Separator::horizontal())
-            .child(action_row(
-                "manual-input",
-                SourceKind::Manual,
-                tr!("Manual input"),
-                chrome::kbd_hint(&ManualInput, "⌘I", window, cx),
-                cx.listener(|this, _, window, cx| this.open_manual_dialog(window, cx)),
-                cx,
-            ))
-            .child(Separator::horizontal())
-            .child(action_row(
-                "open-sample",
-                SourceKind::Sample,
-                tr!("Sample document"),
-                chrome::kbd_hint(&OpenSample, "⌘⇧S", window, cx),
-                cx.listener(|this, _, window, cx| this.open_sample(window, cx)),
-                cx,
-            ));
-
-        let status_line = self.status.clone().map(|s| {
-            let ok = s.is_success();
-            let text = s.message();
-            h_flex()
-                .gap_2()
-                .min_w_0()
-                .px_1()
-                .text_sm()
-                .text_color(if ok { theme.success } else { theme.danger })
-                .child(
-                    Icon::new(if ok {
-                        IconName::CircleCheck
-                    } else {
-                        IconName::CircleAlert
-                    })
-                    .small()
-                    .flex_shrink_0(),
-                )
-                .child(div().min_w_0().truncate().child(text))
-        });
-
-        // ---- page ----
-        // One centered column, so the cards stay aligned with the brand bar
-        // instead of hugging the left edge on a wide window.
-        let column = v_flex()
-            .w_full()
-            .max_w(px(880.))
-            .gap_4()
-            .child(header)
-            .child(import_list)
-            .children(status_line);
-
-        // Equal spacers above and below center the column in the viewport. They
-        // cannot shrink, so once the content is taller than the window they
-        // collapse to nothing and the page just scrolls from the top.
-        let spacer = || div().w_full().flex_1().flex_shrink_0();
-
-        // `v_flex`, not `div`: a plain div is block layout, where `items_center`
-        // is ignored and the capped column would hug the left edge at any width.
-        v_flex()
-            .id("home")
-            .size_full()
-            .overflow_y_scroll()
-            .items_center()
-            .px(px(24.))
-            .pt(px(18.))
-            .pb(px(24.))
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .text_base()
-            .font_family(theme.font_family.clone())
-            .child(spacer())
-            .child(column)
-            .child(spacer())
-    }
-}
-
-/// One row of the home page's import list: the source's own glyph in its accent
-/// color, its label, and a muted hint of what the click does next.
-fn action_row(
-    id: &'static str,
-    kind: SourceKind,
-    label: impl Into<SharedString>,
-    hint: AnyElement,
-    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &Context<HomeView>,
-) -> AnyElement {
-    let label = label.into();
-    let theme = cx.theme();
-    div()
-        .id(id)
-        .w_full()
-        .px_4()
-        .py(px(11.))
-        .cursor_pointer()
-        .hover(|this| this.bg(theme.list_hover))
-        .on_click(on_click)
+    view()
+        .test_id("home-page")
+        .bg(chrome::background)
+        .flex_1()
+        .min_h_0()
+        .items_center()
+        .justify_center()
+        .px(px(24.))
+        .gap(px(24.))
         .child(
-            h_flex()
-                .gap_3()
-                .items_center()
-                .child(Icon::new(kind.icon()).small().text_color(kind.color(cx)))
-                .child(div().min_w_0().truncate().child(label))
-                .child(h_flex().flex_1())
-                .child(hint),
+            image(nsh_core::element::ImageSrc::svg_markup(include_str!(
+                "../../../resources/icon.svg"
+            )))
+            .w(px(96.))
+            .h(px(96.)),
         )
-        .into_any_element()
+        .child(imports)
 }
 
-/// The app icon (resources/icon.svg), embedded so the home page renders the
-/// same mark regardless of where the binary runs from.
-fn app_icon() -> Arc<Image> {
-    static ICON: OnceLock<Arc<Image>> = OnceLock::new();
-    ICON.get_or_init(|| {
-        Arc::new(Image::from_bytes(
-            ImageFormat::Svg,
-            include_bytes!("../../../resources/icon.svg").to_vec(),
+/// Application operations live outside the presentational HomePage.
+pub(super) fn import(app: HJsonApp, action: ImportAction) {
+    match action {
+        ImportAction::Clipboard => source_menu::load(app, LoadMethod::Clipboard, None),
+        ImportAction::Url => source_menu::open_input(app, None, true),
+        ImportAction::File => source_menu::load(app, LoadMethod::PickFile, None),
+        ImportAction::Manual => source_menu::open_input(app, None, false),
+        ImportAction::Sample => source_menu::load(app, LoadMethod::Sample, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[component]
+    fn ActionHarness() -> impl IntoElement {
+        let label = signal(SharedString::from("Before"));
+        let presses = signal(0u32);
+        view()
+            .child(
+                home_action()
+                    .icon(Icon::Sample)
+                    .label(label)
+                    .shortcut("Ctrl+S")
+                    .on_press(move || presses.update(|count| *count += 1)),
+            )
+            .child(
+                nsh_base::button()
+                    .test_id("change-label")
+                    .on_press(move || label.set("After".into()))
+                    .child(text("Change")),
+            )
+            .child(text(move || format!("Presses: {}", presses.get())))
+    }
+
+    #[test]
+    fn home_action_binds_props_and_emits_without_application_context() {
+        let mut app =
+            nsh_testing::Headless::start(nsh_engine::EngineConfig::new(nsh_engine::Root::of::<
+                ActionHarness,
+            >()))
+            .unwrap();
+        app.wait_for_within("text:Before", Duration::from_secs(3))
+            .unwrap();
+        let button = app.screen().id("id:home-action-braces").unwrap();
+        app.press("id:change-label").unwrap();
+        app.wait_for_within("text:After", Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(button, app.screen().id("id:home-action-braces").unwrap());
+        app.press("id:home-action-braces").unwrap();
+        app.wait_for_within("text:Presses: 1", Duration::from_secs(3))
+            .unwrap();
+    }
+
+    #[component]
+    fn HomeHarness() -> impl IntoElement {
+        let action = signal(SharedString::from("None"));
+        view()
+            .flex_1()
+            .min_h_0()
+            .child(home_page().on_import(move |event: &ImportAction| {
+                action.set(format!("Action: {event:?}").into());
+            }))
+            .child(text(action))
+    }
+
+    #[test]
+    fn home_page_only_emits_import_intents() {
+        let mut app = nsh_testing::Headless::start(nsh_engine::EngineConfig::new(
+            nsh_engine::Root::of::<HomeHarness>().translations(crate::i18n::translations()),
         ))
-    })
-    .clone()
+        .unwrap();
+        app.wait_for_within("id:home-action-clipboard", Duration::from_secs(3))
+            .unwrap();
+        for (selector, action) in [
+            ("id:home-action-clipboard", "Clipboard"),
+            ("id:home-action-globe", "Url"),
+            ("id:home-action-file-braces", "File"),
+            ("id:home-action-pencil", "Manual"),
+            ("id:home-action-braces", "Sample"),
+        ] {
+            app.press(selector).unwrap();
+            app.wait_for_within(&format!("text:Action: {action}"), Duration::from_secs(3))
+                .unwrap();
+        }
+        assert_eq!(app.screen().count("id:home-page").unwrap(), 1);
+    }
+}
+
+fn separator() -> View {
+    view().h(px(1.)).bg(chrome::border)
 }

@@ -1,0 +1,31 @@
+{
+  "name": "HJson",
+  "id": "com.leaxoy.hjson",
+  "version": "0.1.4",
+  "rust": ".",
+  "root": "App",
+  "icon": "resources/icon.svg",
+  "appearance": "system",
+  "singleInstance": true,
+  "window": {
+    "defaultSize": {
+      "width": 1280,
+      "height": 860
+    }
+  },
+  "fileTypes": [
+    {
+      "name": "JSON Document",
+      "extensions": [
+        "json"
+      ],
+      "mimeTypes": [
+        "application/json"
+      ],
+      "contentTypes": [
+        "public.json"
+      ],
+      "role": "viewer"
+    }
+  ]
+}

@@ -4,7 +4,7 @@ pub const TEXT: &str = r##"{
   "version": "0.1.4",
   "private": true,
   "repository": null,
-  "keywords": ["json", "viewer", "gpui", "rust"],
+  "keywords": ["json", "viewer", "nsh", "rust"],
   "stats": {
     "stars": 1024,
     "watches": 38.5,

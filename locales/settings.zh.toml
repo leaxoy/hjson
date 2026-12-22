@@ -1,10 +1,13 @@
 [settings]
 appearance = "外观"
 appearance_desc = "固定浅色或深色，也可跟随系统的自动切换"
+liquid_glass = "液态玻璃"
+liquid_glass_desc = "统一应用到工具栏、侧边栏和提示浮层。macOS 26+ 使用原生玻璃，旧版 macOS 使用模糊；JSON 正文保持实色。"
 font = "等宽字体"
 font_desc = "JSON 预览使用的字体"
 font_hint = "仅列出已安装的等宽字体"
 font_follow_system = "跟随系统（等宽）"
+font_search = "搜索字体"
 font_size = "JSON 字体大小"
 font_size_desc = "实时应用到 raw 面板与 diff 两栏"
 lang_auto = "跟随系统"

@@ -1,12 +1,10 @@
 use super::codec;
 use crate::i18n::Language;
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{App, Global, SharedString};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Appearance {
+pub(crate) enum Appearance {
     Light,
     Dark,
     #[default]
@@ -17,6 +15,7 @@ pub(super) enum Appearance {
 impl Appearance {
     pub(super) const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
 
+    #[cfg(test)]
     pub(super) fn key(self) -> &'static str {
         match self {
             Self::System => "system",
@@ -25,6 +24,7 @@ impl Appearance {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn from_key(key: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -38,13 +38,15 @@ pub(crate) struct Settings {
     #[serde(deserialize_with = "codec::language")]
     pub(crate) language: Language,
     pub(super) appearance: Appearance,
+    /// Shared chrome material; JSON content always stays opaque.
+    pub(crate) liquid_glass: bool,
     #[serde(deserialize_with = "codec::ui_font_size")]
     pub(crate) ui_font_size: f32,
     #[serde(deserialize_with = "codec::zoom")]
     pub(crate) zoom: f32,
 
     #[serde(deserialize_with = "codec::font_family")]
-    pub(crate) font_family: Option<SharedString>,
+    pub(crate) font_family: Option<String>,
     #[serde(deserialize_with = "codec::font_size")]
     pub(crate) font_size: f32,
     pub(crate) line_numbers: bool,
@@ -53,9 +55,9 @@ pub(crate) struct Settings {
     pub(crate) expand_json_strings: bool,
 
     #[serde(deserialize_with = "codec::syntax_dark")]
-    pub(crate) syntax_dark: SharedString,
+    pub(crate) syntax_dark: String,
     #[serde(deserialize_with = "codec::syntax_light")]
-    pub(crate) syntax_light: SharedString,
+    pub(crate) syntax_light: String,
 }
 
 impl Default for Settings {
@@ -63,6 +65,7 @@ impl Default for Settings {
         Self {
             language: Language::default(),
             appearance: Appearance::default(),
+            liquid_glass: false,
             ui_font_size: 16.0,
             zoom: 1.0,
 
@@ -73,17 +76,19 @@ impl Default for Settings {
             sort_object_keys: true,
             expand_json_strings: true,
 
-            syntax_dark: SharedString::from("Tokyo Night"),
-            syntax_light: SharedString::from("GitHub"),
+            syntax_dark: String::from("GitHub"),
+            syntax_light: String::from("GitHub"),
         }
     }
 }
 
 impl Settings {
     pub(super) const FONT_SIZE_RANGE: (f32, f32) = (10.0, 20.0);
+
     pub(super) const UI_FONT_SIZE_RANGE: (f32, f32) = (12.0, 22.0);
 
     const ZOOM_RANGE: (f32, f32) = (0.5, 3.0);
+
     const ZOOM_STEP: f32 = 1.2;
 
     pub(super) fn clamp_font_size(value: f32) -> f32 {
@@ -106,10 +111,10 @@ impl Settings {
         self.zoom = Self::clamp_zoom(self.zoom / Self::ZOOM_STEP);
     }
 
-    pub(crate) fn mono_family(&self, cx: &App) -> SharedString {
+    pub(crate) fn mono_family(&self) -> String {
         self.font_family
             .clone()
-            .unwrap_or_else(|| cx.theme().mono_font_family.clone())
+            .unwrap_or_else(|| String::from("monospace"))
     }
 
     pub(crate) fn ui_rem(&self) -> f32 {
@@ -124,8 +129,6 @@ impl Settings {
         self.json_font() + 8.0
     }
 }
-
-impl Global for Settings {}
 
 #[cfg(test)]
 mod tests {

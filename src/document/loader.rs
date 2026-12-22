@@ -10,8 +10,7 @@ use super::SourceKind;
 use crate::error::AppError;
 use crate::json_model::JsonTree;
 use crate::tr;
-use futures::AsyncReadExt as _;
-use gpui::http_client::{AsyncBody, HttpClient};
+use nsh_core::prelude::fetch;
 
 /// A fully loaded JSON document, ready to be inserted into a tab or diff side.
 pub(crate) struct LoadedDocument {
@@ -45,7 +44,6 @@ pub(crate) fn from_file(path: PathBuf) -> Result<LoadedDocument, AppError> {
 
 /// Fetch and validate a document from a URL.
 pub(crate) async fn from_url(
-    http_client: Arc<dyn HttpClient>,
     url: String,
     custom_title: Option<String>,
 ) -> Result<LoadedDocument, AppError> {
@@ -53,42 +51,36 @@ pub(crate) async fn from_url(
     if url.is_empty() {
         return Err(AppError::load(tr!("Enter a URL")));
     }
-    let response = http_client
-        .get(&url, AsyncBody::empty(), true)
-        .await
-        .map_err(AppError::request)?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(AppError::request(status));
+    let response = fetch(url.as_str()).await.map_err(AppError::request)?;
+    if !response.ok() {
+        return Err(AppError::request(format!("HTTP {}", response.status())));
     }
-
-    let mut body = response.into_body();
-    let mut text = String::new();
-    body.read_to_string(&mut text)
-        .await
-        .map_err(AppError::read_response)?;
+    let text = response.text();
     let title = import_title(&url, custom_title);
     from_parts(SourceKind::Url, title, text, Some(url), None)
 }
 
 /// Validate text read from the clipboard.
-pub(crate) fn from_clipboard(text: impl Into<String>) -> Result<LoadedDocument, AppError> {
-    let kind = SourceKind::Clipboard;
-    from_text(kind, kind.default_title().to_string(), text.into(), None)
+pub(crate) fn from_clipboard(
+    text: impl Into<String>,
+    title: impl Into<String>,
+) -> Result<LoadedDocument, AppError> {
+    from_text(SourceKind::Clipboard, title, text, None)
 }
 
 /// Validate text entered manually.
-pub(crate) fn from_manual(text: impl Into<String>) -> Result<LoadedDocument, AppError> {
-    let kind = SourceKind::Manual;
-    from_text(kind, kind.default_title().to_string(), text.into(), None)
+pub(crate) fn from_manual(
+    text: impl Into<String>,
+    title: impl Into<String>,
+) -> Result<LoadedDocument, AppError> {
+    from_text(SourceKind::Manual, title, text, None)
 }
 
 /// Load the built-in sample document.
-pub(crate) fn from_sample() -> Result<LoadedDocument, AppError> {
-    let kind = SourceKind::Sample;
+pub(crate) fn from_sample(title: impl Into<String>) -> Result<LoadedDocument, AppError> {
     from_text(
-        kind,
-        kind.default_title().to_string(),
+        SourceKind::Sample,
+        title,
         super::sample::TEXT.to_string(),
         None,
     )
@@ -115,7 +107,7 @@ fn from_parts(
 ) -> Result<LoadedDocument, AppError> {
     let text = text.trim().to_string();
     if text.is_empty() {
-        return Err(AppError::parse(tr!("Nothing to compare")));
+        return Err(AppError::EmptyDocument);
     }
     let parsed = match parsed {
         Some(parsed) => parsed,
@@ -165,11 +157,28 @@ mod tests {
             assert!(Arc::ptr_eq(&doc.parsed, &restored.parsed));
         }
         for doc in [
-            from_manual(text).unwrap(),
-            from_clipboard(text).unwrap(),
+            from_manual(text, "Manual input").unwrap(),
+            from_clipboard(text, "Clipboard").unwrap(),
             from_history(SourceKind::Manual, "encoded", text, None, None).unwrap(),
         ] {
             assert_eq!(doc.parsed.with_string_expansion(true).root, expected);
+        }
+    }
+
+    #[test]
+    fn empty_input_is_safe_without_a_ui_runtime() {
+        for kind in [
+            SourceKind::File,
+            SourceKind::Clipboard,
+            SourceKind::Manual,
+            SourceKind::Url,
+        ] {
+            let error = match from_text(kind, "empty", " \n\t ", None) {
+                Ok(_) => panic!("empty input must fail"),
+                Err(error) => error,
+            };
+            assert!(matches!(error, AppError::EmptyDocument));
+            assert_eq!(error.to_string(), "parse failed: Nothing to compare");
         }
     }
 

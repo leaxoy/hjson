@@ -1,35 +1,46 @@
-//! The language the interface is drawn in: English, Chinese, or whatever the
-//! system reports.
-//!
-//! Every visible string goes through rust-i18n, so it is looked up by a key in
-//! `locales/<module>.<locale>.toml`; `en` is the fallback for a key that only
-//! exists in one locale. This module owns only the choice itself — the locale
-//! code it resolves to, and the system probe for `Auto`.
-
-use rust_i18n::t;
+//! NSH's surface-local translations and the persisted language preference.
 use serde::{Deserialize, Serialize};
 
-/// `t!` for the places a widget wants a `SharedString` rather than a `&str`,
-/// which is most of them. Same lookup, same key.
+/// Keep call sites small while delegating lookup, arguments and reactivity to NSH.
 #[macro_export]
 macro_rules! tr {
     ($key:literal) => {
-        $crate::i18n::shared(::rust_i18n::t!($key))
+        $crate::i18n::shared(::nsh_core::t!($key))
     };
     ($key:literal, $($rest:tt)*) => {
-        $crate::i18n::shared(::rust_i18n::t!($key, $($rest)*))
+        $crate::i18n::shared(::nsh_core::t!($key, $($rest)*))
     };
 }
 
-/// The bundle text as an owned string handle. Accepts whatever `t!` returned:
-/// a plain `Cow` for a key without placeholders, an owned `String` when the
-/// translation interpolated arguments.
-pub fn shared(text: impl std::fmt::Display) -> gpui_kit::SharedString {
-    gpui_kit::SharedString::from(text.to_string())
+/// NSH's t! reads locale reactively; no locale writes during rendering.
+macro_rules! ui_tr {
+    ($key:literal) => {
+        move || $crate::tr!($key)
+    };
 }
 
-/// The locale codes the bundles in `locales/` are named after.
+pub(crate) use ui_tr;
+
+pub fn shared(text: impl std::fmt::Display) -> nsh_core::prelude::SharedString {
+    nsh_core::prelude::SharedString::from(text.to_string())
+}
+
+/// Cargo-only hosts and tests must provide the same catalog that `nsh` loads.
+pub fn translations() -> nsh_core::i18n::Translations {
+    static CATALOG: std::sync::OnceLock<nsh_core::i18n::Translations> = std::sync::OnceLock::new();
+    CATALOG
+        .get_or_init(|| {
+            nsh_core::i18n::Translations::from_json(include_str!(concat!(
+                env!("OUT_DIR"),
+                "/translations.json"
+            )))
+            .expect("valid compiled translations")
+        })
+        .clone()
+}
+
 pub const EN: &str = "en";
+
 pub const ZH: &str = "zh";
 
 /// The language choice in the settings dialog.
@@ -62,7 +73,7 @@ impl Language {
     /// so it is translated.
     pub fn label(self) -> String {
         match self {
-            Self::Auto => t!("settings.lang_auto").to_string(),
+            Self::Auto => nsh_core::t!("settings.lang_auto"),
             Self::English => "English".to_string(),
             Self::Chinese => "中文".to_string(),
         }
@@ -87,48 +98,122 @@ impl Language {
         Self::ALL.into_iter().position(|l| l == self).unwrap_or(0)
     }
 
-    /// The bundle locale this choice selects right now.
-    pub fn locale(self) -> &'static str {
+    /// None lets NSH follow the device's preferred languages and fallbacks.
+    pub fn locale(self) -> Option<nsh_core::platform::Locale> {
         match self {
-            Self::Auto => {
-                if system_is_chinese() {
-                    ZH
-                } else {
-                    EN
-                }
-            }
-            Self::English => EN,
-            Self::Chinese => ZH,
+            Self::Auto => None,
+            Self::English => nsh_core::platform::Locale::parse(EN),
+            Self::Chinese => nsh_core::platform::Locale::parse(ZH),
         }
     }
 
-    /// Make the choice take effect for every `t!` from now on.
     pub fn apply(self) {
-        rust_i18n::set_locale(self.locale());
+        nsh_core::i18n::set_locale(self.locale());
     }
-}
-
-/// The system's preferred language, as a locale tag such as `zh-Hans-CN`.
-fn system_locale() -> Option<String> {
-    sys_locale::get_locale()
-}
-
-/// Whether that tag is Chinese. Anything the probe does not answer is not
-/// Chinese, which is also the fallback locale.
-fn system_is_chinese() -> bool {
-    system_locale()
-        .map(|tag| tag.to_lowercase().replace('_', "-").starts_with("zh"))
-        .unwrap_or(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nsh_core::prelude::*;
+
+    #[component]
+    fn I18nTestApp() -> impl IntoElement {
+        let root = crate::app::root();
+        // Change only this engine's signal: never persist test preferences.
+        let prefs = crate::views::settings::settings();
+        prefs.update(|s| s.language = Language::English);
+        for (key, language) in [
+            ("alt+e", Language::English),
+            ("alt+z", Language::Chinese),
+            ("alt+a", Language::Auto),
+        ] {
+            on_key(key, move |_| prefs.update(|s| s.language = language));
+        }
+        root
+    }
+
+    #[test]
+    fn nsh_language_switch_updates_both_windows_without_remounting_document() {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+        use std::time::Duration;
+        let mut config = EngineConfig::new(Root::of::<I18nTestApp>().translations(translations()));
+        config.environment.os = nsh_core::platform::Os::MacOs;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+        config.environment.locale = nsh_core::platform::Locale::parse("zh-CN").unwrap();
+        config.environment.locale_settings.languages =
+            nsh_core::platform::Languages::parse(["zh-CN"]).unwrap();
+        let mut app = Headless::start(config).unwrap();
+        app.wait_for_within("text:Paste JSON", Duration::from_secs(3))
+            .unwrap();
+        app.set_clipboard(Some(r#"{"nested":{"target":42}}"#.into()));
+        app.press("text:Paste JSON").unwrap();
+        app.wait_for_within("id:doc-editor", Duration::from_secs(3))
+            .unwrap();
+        app.press("role:treeitem[/^nested:/]").unwrap();
+        let editor = app.screen().id("id:doc-editor").unwrap();
+        app.press("id:settings-button").unwrap();
+        app.wait_for_within("text:Language", Duration::from_secs(3))
+            .unwrap();
+        app.press_key("alt+z").unwrap();
+        app.wait_for_within("text:语言", Duration::from_secs(3))
+            .unwrap();
+        assert!(app.screen().texts().contains(&"原文"));
+        assert_eq!(app.screen().id("id:doc-editor").unwrap(), editor);
+        app.press_key("alt+e").unwrap();
+        app.wait_for_within("text:Language", Duration::from_secs(3))
+            .unwrap();
+        assert!(app.screen().texts().contains(&"Raw"));
+        app.set_environment("Chinese device", |e| {
+            e.locale = nsh_core::platform::Locale::parse("zh-CN").unwrap();
+            e.locale_settings.languages = nsh_core::platform::Languages::parse(["zh-CN"]).unwrap();
+        })
+        .unwrap();
+        assert!(
+            app.screen().texts().contains(&"Language"),
+            "explicit English ignores device language"
+        );
+        app.press_key("alt+a").unwrap();
+        app.wait_for_within("text:语言", Duration::from_secs(3))
+            .unwrap();
+        app.set_environment("Unsupported device language", |e| {
+            e.locale = nsh_core::platform::Locale::parse("fr-FR").unwrap();
+            e.locale_settings.languages = nsh_core::platform::Languages::parse(["fr-FR"]).unwrap();
+        })
+        .unwrap();
+        app.wait_for_within("text:Language", Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(app.screen().id("id:doc-editor").unwrap(), editor);
+        assert!(
+            app.screen()
+                .accessibility(Some("role:treeitem[/^nested:/]"))
+                .unwrap()
+                .unwrap()
+                .selected
+        );
+        app.press_key("escape").unwrap();
+        app.press("id:doc-copy").unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(app.screen().clipboard().unwrap()).unwrap(),
+            serde_json::json!({"nested":{"target":42}})
+        );
+        app.press_key("alt+z").unwrap();
+        app.set_clipboard(Some(" \n ".into()));
+        app.press_key("mod+shift+v").unwrap();
+        app.wait_for_within("text:解析失败：内容为空", Duration::from_secs(3))
+            .unwrap();
+        app.set_clipboard(Some(r#"{"new":true}"#.into()));
+        app.press_key("mod+shift+v").unwrap();
+        app.wait_for_within("text:剪贴板内容", Duration::from_secs(3))
+            .unwrap();
+        assert!(app.screen().texts().contains(&"原文"));
+    }
 
     #[test]
     fn default_is_english() {
         assert_eq!(Language::default(), Language::English);
-        assert_eq!(Language::default().locale(), EN);
+        assert_eq!(Language::default().locale().unwrap().as_str(), EN);
     }
 
     #[test]
@@ -142,24 +227,26 @@ mod tests {
 
     #[test]
     fn fixed_choices_ignore_the_system() {
-        assert_eq!(Language::English.locale(), EN);
-        assert_eq!(Language::Chinese.locale(), ZH);
+        assert_eq!(Language::English.locale().unwrap().as_str(), EN);
+        assert_eq!(Language::Chinese.locale().unwrap().as_str(), ZH);
     }
 
     #[test]
-    fn auto_resolves_to_a_bundled_locale() {
-        assert!(matches!(Language::Auto.locale(), EN | ZH));
+    fn auto_leaves_language_selection_to_nsh() {
+        assert_eq!(Language::Auto.locale(), None);
     }
 
     #[test]
-    fn a_tag_is_read_as_chinese_only_for_chinese() {
-        for tag in ["zh-CN", "zh_CN.UTF-8", "zh-Hans-US", "en-US", "fr-FR"] {
-            assert_eq!(
-                tag.to_lowercase().replace('_', "-").starts_with("zh"),
-                matches!(tag, "zh-CN" | "zh_CN.UTF-8" | "zh-Hans-US"),
-                "{tag}"
-            );
-        }
+    fn bundled_nsh_translations_keep_fallbacks_and_arguments() {
+        let t = translations();
+        assert_eq!(t.locales(), [EN, ZH]);
+        assert_eq!(t.translate("en", "settings.title", &[]), "Settings");
+        assert_eq!(t.translate("zh-CN", "settings.title", &[]), "设置");
+        assert_eq!(t.translate("fr", "settings.title", &[]), "Settings");
+        assert_eq!(
+            t.translate("en", "Request failed: %{err}", &[("err", "offline".into())]),
+            "Request failed: offline"
+        );
     }
 
     /// `key = value` pairs of one locale file, with `[table]` headers folded
@@ -227,7 +314,17 @@ mod tests {
         let mut keys = Vec::new();
         let mut rest = text;
         while let Some(ix) = rest.find("tr!(") {
+            // Do not mistake include_str! (or another identifier ending in tr)
+            // for our translation macro.
+            let is_identifier = ix > 0
+                && rest[..ix]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
             rest = &rest[ix + 4..];
+            if is_identifier {
+                continue;
+            }
             rest = rest.trim_start();
             let Some(after_quote) = rest.strip_prefix('"') else {
                 continue;
@@ -303,15 +400,25 @@ mod tests {
         keys.sort();
         keys.dedup();
 
-        let en: std::collections::HashSet<_> = catalog_pairs("auto.en.toml")
+        let mut en: std::collections::HashSet<_> = catalog_pairs("auto.en.toml")
             .into_iter()
             .map(|(key, _)| key)
             .collect();
-        let zh: std::collections::HashSet<_> = catalog_pairs("auto.zh.toml")
+        let mut zh: std::collections::HashSet<_> = catalog_pairs("auto.zh.toml")
             .into_iter()
             .map(|(key, _)| key)
             .collect();
 
+        en.extend(
+            catalog_pairs("settings.en.toml")
+                .into_iter()
+                .map(|(key, _)| key),
+        );
+        zh.extend(
+            catalog_pairs("settings.zh.toml")
+                .into_iter()
+                .map(|(key, _)| key),
+        );
         let missing_en: Vec<_> = keys.iter().filter(|key| !en.contains(*key)).collect();
         let missing_zh: Vec<_> = keys.iter().filter(|key| !zh.contains(*key)).collect();
         assert!(missing_en.is_empty(), "auto.en.toml misses {missing_en:?}");

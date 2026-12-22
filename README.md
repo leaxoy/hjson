@@ -2,8 +2,7 @@
 
 [中文](README.zh-CN.md)
 
-HJson is a native JSON viewer and structure comparer built with Rust, GPUI, and
-gpui-kit. It is designed for quickly opening JSON from a file, clipboard,
+HJson is a native JSON viewer and structure comparer built with Rust and Native Shell (NSH). It is designed for quickly opening JSON from a file, clipboard,
 manual input, URL, or session history, then inspecting it as both formatted text
 and a navigable tree.
 
@@ -16,7 +15,7 @@ All parsing, formatting, comparison, and history state stay local to the app.
 - Open `.json` files from your file manager, including when HJson is already
   running on macOS. Multiple files open in separate tabs.
 - View a document as formatted text, a structural tree, or both side by side.
-- Use the global **Settings → JSON Preview → Recursively expand JSON strings**
+- Use the global **Settings → Recursively expand JSON strings**
   switch (enabled by default) to decode valid JSON inside root or nested strings
   for doc and structural diff. Disable it to preserve literal string types;
   changes apply to open views and persist across restarts. Malformed strings stay
@@ -86,18 +85,68 @@ use arrow, page, home, and end keys to scroll.
 Prerequisites:
 
 - Rust stable toolchain.
-- Platform native build dependencies required by GPUI.
+- NSH native build dependencies (macOS 14+, GTK 4.14+ on Linux, Windows 10 1809+).
 
 Run the app:
 
 ```sh
 cargo run
+# With the NSH CLI: nsh run
 ```
+
+Translations use NSH's built-in `t!` and `set_locale`. Keep catalogs in
+`locales/*.toml`; `build.rs` embeds them for Cargo runs and tests, and the
+NSH CLI loads the same catalogs. The saved language keys remain `auto`, `en`
+and `zh` (English by default); `auto` follows the device's preferred languages.
+
+Liquid Glass is controlled once in Settings → Appearance (`liquid_glass`, off
+by default). Shared chrome surfaces apply NSH's native glass with a blur fallback
+on macOS; other desktop backends retain opaque surfaces. JSON editors, trees
+and settings forms remain opaque. The settings window also stays nontransparent;
+its navigation uses a stronger tint so document text cannot leak through the window.
+The policy lives in the shared chrome module,
+not in each button; switching it updates existing windows without remounting them.
+
+### Component conventions
+
+- Independent pages, panels and forms use `#[component]`; inputs are declared
+  with `#[derive(Props)]`. Changing inputs use `Prop<T>`, while stable tab IDs
+  and initial draft values use ordinary fields.
+- Reusable presentation components expose events through `Scope` rather than
+  accepting `HJsonApp`. `HomePage`, `HomeAction`, `ImportForm` and
+  `FieldPickerPanel` follow this rule; `SettingRow` accepts a control slot.
+- App containers read `HJsonApp` from root context. Each keyed tab provides
+  its own `DocState` or `DiffState`. Models, async work and editor refs stay
+  tab-owned; mounted components own their view effects and local controls.
+  Inactive pages stay mounted, preserving editor identity and undo history.
+- Keep layout helpers and typed base-control adapters as ordinary functions.
+  For example, `chrome::icon_button` and `json_text::editor` deliberately
+  preserve the underlying NSH control's complete builder API.
+
+### Rust formatting
+
+`rustfmt.toml` records the Rust 2024 style, four-space indentation, 100-column
+width and Unix line endings. Use the project wrapper to format:
+
+```sh
+python3 scripts/format-rust.py
+```
+
+It adds blank lines only between Rust items (functions, types, `impl`/trait
+members, and imports followed by other items), then runs stable `rustfmt`.
+Attributes and doc comments stay attached to their item; function-body
+statements and adjacent imports/module declarations stay compact. Generated
+`.nsh` workspaces are excluded. The wrapper needs Python 3 and rustup with the
+stable `rustfmt` component, with no Python packages to install. Plain
+`cargo fmt` preserves the spacing but does not insert missing item separators.
+Do not enable `blank_lines_lower_bound = 1`: it also separates body statements
+and attributes. CI checks the wrapper on pushes and pull requests.
 
 Check the project:
 
 ```sh
-cargo fmt --all -- --check
+python3 scripts/test-format-rust.py
+python3 scripts/format-rust.py --check
 cargo check
 cargo test
 git diff --check

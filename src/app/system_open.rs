@@ -1,52 +1,28 @@
+use super::HJsonApp;
+use crate::error::off_thread;
+use nsh_core::prelude::*;
 use std::path::{Path, PathBuf};
 
-use gpui_kit::http_client::Url;
-use gpui_kit::{AppContext as _, AsyncApp, Bounds, Entity, WindowBounds, WindowOptions, px, size};
+#[cfg(test)]
+use url::Url;
 
-use super::{AppWindows, HJsonApp};
-
-/// Create the main viewer, including when an OS open request arrives after
-/// the previous window was closed.
-/// Returns once the window is ready to open documents.
-pub async fn open_window(cx: &mut AsyncApp) -> Entity<HJsonApp> {
-    cx.update(|cx| {
-        let bounds = Bounds::centered(None, size(px(1280.), px(860.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(900.), px(600.))),
-            ..Default::default()
-        };
-
-        gpui_kit::open_window(options, cx, |window, cx| {
-            window.set_window_title("HJson — JSON Viewer");
-            crate::views::settings::apply_appearance(Some(window), cx);
-            window
-                .observe_window_appearance(|window, cx| {
-                    crate::views::settings::apply_appearance(Some(window), cx);
-                })
-                .detach();
-            cx.new(|cx| HJsonApp::new(window, cx))
-        })
-    })
-    .await
-    .expect("failed to open window")
-    .1
+pub(super) fn listen(app: HJsonApp) {
+    spawn(async move {
+        // Linux and Windows native hosts emit command-line paths as file events.
+        #[cfg(target_os = "macos")]
+        open_paths(
+            app,
+            std::env::args_os().skip(1).map(PathBuf::from).collect(),
+        )
+        .await;
+        loop {
+            let paths = next_open_files().await;
+            open_paths(app, paths).await;
+        }
+    });
 }
 
-/// Handle local file URLs delivered by the OS. URL decoding preserves spaces,
-/// Unicode and literal percent signs in filenames; remote URLs are ignored.
-/// Await this before handling the next file-open event.
-pub async fn open_external_urls(urls: Vec<String>, cx: &mut AsyncApp) {
-    open_external_paths(
-        urls.iter().filter_map(|url| json_file_url(url)).collect(),
-        cx,
-    )
-    .await;
-}
-
-/// Open only JSON paths from launch arguments or native file-open events.
-/// Returns once any new window is ready and the files have been opened.
-pub async fn open_external_paths(paths: Vec<PathBuf>, cx: &mut AsyncApp) {
+async fn open_paths(app: HJsonApp, paths: Vec<PathBuf>) {
     let paths: Vec<_> = paths
         .into_iter()
         .filter(|path| is_json_path(path))
@@ -54,36 +30,19 @@ pub async fn open_external_paths(paths: Vec<PathBuf>, cx: &mut AsyncApp) {
     if paths.is_empty() {
         return;
     }
-
-    let app = cx.update(|cx| {
-        let active = cx.active_window();
-        cx.try_global::<AppWindows>().and_then(|windows| {
-            windows
-                .0
-                .iter()
-                .rev()
-                .filter(|(_, app)| app.upgrade().is_some())
-                .find(|(window, _)| Some(*window) == active)
-                .or_else(|| {
-                    windows
-                        .0
-                        .iter()
-                        .rev()
-                        .find(|(_, app)| app.upgrade().is_some())
-                })
-                .map(|(_, app)| app.clone())
-        })
-    });
-    let app = match app {
-        Some(app) => app,
-        None => open_window(cx).await.downgrade(),
-    };
-    cx.update(|cx| {
-        let _ = app.update_in(cx, |app, window, cx| {
-            window.activate_window();
-            app.open_paths(paths, cx);
-        });
-    });
+    app.window_open.set(true);
+    for path in paths {
+        let result = off_thread(move || crate::document::from_file(path))
+            .await
+            .and_then(|result| result);
+        match result {
+            Ok(doc) => app.loaded(doc, None),
+            Err(error) => app.error(error.message()),
+        }
+    }
+    if let Some(window) = app.window.get_untracked() {
+        window.focus();
+    }
 }
 
 fn is_json_path(path: &Path) -> bool {
@@ -91,6 +50,7 @@ fn is_json_path(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
 }
 
+#[cfg(test)]
 fn json_file_url(input: &str) -> Option<PathBuf> {
     let url = Url::parse(input).ok()?;
     if url.scheme() != "file" || url.query().is_some() || url.fragment().is_some() {

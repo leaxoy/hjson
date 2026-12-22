@@ -41,7 +41,7 @@ if command -v rsvg-convert >/dev/null; then
     -o "$STAGE/usr/share/icons/hicolor/256x256/apps/hjson.png"
 fi
 
-cat > "$STAGE/usr/share/applications/com.hjson.viewer.desktop" <<DESKTOP
+cat > "$STAGE/usr/share/applications/com.leaxoy.hjson.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=HJson
@@ -54,8 +54,7 @@ MimeType=application/json;
 DESKTOP
 
 # .deb: the tree doubles as the package root, so no fakeroot or packing as root.
-# The Depends list mirrors the binary's DT_NEEDED plus what gpui opens at run
-# time (wayland, fontconfig); the linker line from a build is what names them.
+# The native NSH backend uses GTK 4 and Pango.
 DEB="$DIST/${PREFIX}.deb"
 mkdir -p "$STAGE/DEBIAN"
 cat > "$STAGE/DEBIAN/control" <<CONTROL
@@ -65,7 +64,7 @@ Architecture: $ARCH
 Priority: optional
 Section: utils
 Maintainer: leaxoy <leaxoy@users.noreply.github.com>
-Depends: libx11-6, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libfontconfig1, libfreetype6
+Depends: libgtk-4-1 (>= 4.14), libpango-1.0-0, libfontconfig1, libfreetype6
 Description: JSON viewer and structure comparer
  Parses and displays JSON as a collapsible tree beside its raw text, and
  compares two documents by JSONPath. Everything runs locally.

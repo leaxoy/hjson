@@ -3,10 +3,11 @@ use crate::tr;
 #[derive(Clone, Debug)]
 pub(crate) enum AppError {
     Message(String),
+    // Keep background parsing independent of NSH's UI runtime.
+    EmptyDocument,
     ReadFile(String),
     OpenFile(String),
     Request(String),
-    ReadResponse(String),
     Parse(String),
     Save(String),
     Load(String),
@@ -29,10 +30,6 @@ impl AppError {
         Self::Request(err.to_string())
     }
 
-    pub(crate) fn read_response(err: impl ToString) -> Self {
-        Self::ReadResponse(err.to_string())
-    }
-
     pub(crate) fn parse(err: impl ToString) -> Self {
         Self::Parse(err.to_string())
     }
@@ -47,13 +44,13 @@ impl AppError {
 
     pub(crate) fn message(&self) -> String {
         match self {
+            Self::EmptyDocument => {
+                tr!("Parse failed: %{err}", err = tr!("Nothing to compare")).to_string()
+            }
             Self::Message(err) => err.clone(),
             Self::ReadFile(err) => tr!("Could not read file: %{err}", err = err).to_string(),
             Self::OpenFile(err) => tr!("Could not open file: %{err}", err = err).to_string(),
             Self::Request(err) => tr!("Request failed: %{err}", err = err).to_string(),
-            Self::ReadResponse(err) => {
-                tr!("Could not read response: %{err}", err = err).to_string()
-            }
             Self::Parse(err) => tr!("Parse failed: %{err}", err = err).to_string(),
             Self::Save(err) => tr!("Save failed: %{err}", err = err).to_string(),
             Self::Load(err) => tr!("Load failed: %{err}", err = err).to_string(),
@@ -62,11 +59,11 @@ impl AppError {
 
     fn kind(&self) -> &'static str {
         match self {
+            Self::EmptyDocument => "parse",
             Self::Message(_) => "message",
             Self::ReadFile(_) => "read file",
             Self::OpenFile(_) => "open file",
             Self::Request(_) => "request",
-            Self::ReadResponse(_) => "read response",
             Self::Parse(_) => "parse",
             Self::Save(_) => "save",
             Self::Load(_) => "load",
@@ -75,11 +72,11 @@ impl AppError {
 
     fn detail(&self) -> &str {
         match self {
+            Self::EmptyDocument => "Nothing to compare",
             Self::Message(err)
             | Self::ReadFile(err)
             | Self::OpenFile(err)
             | Self::Request(err)
-            | Self::ReadResponse(err)
             | Self::Parse(err)
             | Self::Save(err)
             | Self::Load(err) => err,
@@ -99,34 +96,12 @@ impl std::fmt::Display for AppError {
 
 impl std::error::Error for AppError {}
 
-/// A transient user-facing status message.
-#[derive(Clone)]
-pub(crate) enum Status {
-    Success(String),
-    Error(AppError),
-}
-
-impl Status {
-    pub(crate) fn from_parts(ok: bool, text: impl Into<String>) -> Self {
-        if ok {
-            Self::success(text)
-        } else {
-            Self::Error(AppError::plain(text.into()))
-        }
-    }
-
-    pub(crate) fn success(text: impl Into<String>) -> Self {
-        Self::Success(text.into())
-    }
-
-    pub(crate) fn is_success(&self) -> bool {
-        matches!(self, Self::Success(_))
-    }
-
-    pub(crate) fn message(&self) -> String {
-        match self {
-            Self::Success(text) => text.clone(),
-            Self::Error(error) => error.message(),
-        }
-    }
+/// Runs `work` off the UI thread on NSH's blocking pool. A task that panics
+/// or is cancelled is reported as a plain error.
+pub(crate) async fn off_thread<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, AppError> {
+    nsh_core::prelude::blocking(work)
+        .await
+        .map_err(AppError::plain)
 }

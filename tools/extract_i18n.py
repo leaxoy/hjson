@@ -74,14 +74,8 @@ for path in sorted(SRC.glob("*.rs")):
     if hits:
         content = "\n".join(out)
         # every file that now calls tr! needs the macro in scope
-        if "use rust_i18n::t;" in content:
-            content = content.replace(
-                "use rust_i18n::t;", "use rust_i18n::t;\nuse crate::tr;", 1
-            )
-        elif "\nuse gpui_kit::" not in content:
+        if "use crate::tr;" not in content:
             content = f"use crate::tr;\n{content}"
-        else:
-            content = content.replace("\nuse gpui_kit::", "\nuse crate::tr;\nuse gpui_kit::", 1)
         path.write_text(content)
     report.append(f"{path.name}: {hits}")
 

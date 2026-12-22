@@ -20,7 +20,7 @@ jobs:
     outputs:
       version: ${{ steps.pick.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: pick
         run: |
           if [[ $GITHUB_REF_TYPE == tag ]]; then
@@ -59,13 +59,11 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          # Neither this crate nor the gpui stack declares a feature gate, so
-          # stable is the reproducible choice; the local toolchain happens to
-          # be nightly, which makes this workflow the first stable build.
+          # NSH and this application build on the stable Rust toolchain.
           toolchain: stable
           targets: ${{ matrix.target }}
 
@@ -75,22 +73,11 @@ jobs:
 
       - name: Install Linux build dependencies
         if: matrix.os == 'linux'
-        # gpui's native side is C: xcb for the window, xkbcommon plus
-        # xkbcommon-x11 for input. The first CI run got as far as linking and
-        # then reported "unable to find library -lxkbcommon-x11", which is what
-        # these -dev packages provide; a missing one only shows up as a cc
-        # failure, never as a configure error. Textures come from Metal /
-        # Direct3D and TLS is rustls, so there is no openssl to install.
-        # libwayland-dev is not on the link line — the wayland code is loaded
-        # with dlopen — but a build script probes for it, so it stays.
-        # librsvg rasterizes the launcher icon.
+        # NSH uses GTK 4/Pango on Linux; keep the existing packaging scripts.
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libx11-xcb-dev libxcb1-dev libwayland-dev \
-            libxkbcommon-dev libxkbcommon-x11-dev \
-            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libfontconfig1-dev libfreetype-dev librsvg2-bin
+            pkg-config libgtk-4-dev libfontconfig1-dev libfreetype-dev librsvg2-bin
 
       - name: Build
         run: cargo build --release --target ${{ matrix.target }}
@@ -112,7 +99,7 @@ jobs:
         shell: pwsh
         run: scripts/package-windows.ps1 -Target ${{ matrix.target }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: hjson-${{ matrix.target }}
           path: dist/
@@ -132,7 +119,7 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -152,7 +139,7 @@ jobs:
         shell: pwsh
         run: scripts/package-windows.ps1 -Target aarch64-pc-windows-msvc
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: hjson-aarch64-pc-windows-msvc
           path: dist/
@@ -165,7 +152,7 @@ jobs:
     needs: [version, build, windows-arm64]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -174,7 +161,7 @@ jobs:
         working-directory: dist
         run: sha256sum * > SHA256SUMS
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           name: HJson ${{ github.ref_name }}

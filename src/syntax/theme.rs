@@ -3,8 +3,7 @@
 //! Each named theme ships both a light and a dark variant, and the user picks
 //! which theme to use per app mode (the mode itself follows the system).
 
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{App, Rgba};
+use nsh_core::prelude::{Rgba, dark};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SyntaxColors {
@@ -33,25 +32,21 @@ pub enum SyntaxMode {
 }
 
 impl SyntaxMode {
-    /// Resolve the syntax mode from the active gpui-kit theme.
-    pub fn current(cx: &App) -> Self {
-        if cx.theme().is_dark() {
-            Self::Dark
-        } else {
-            Self::Light
-        }
+    /// Resolve the syntax mode from the active NSH theme.
+    pub fn current() -> Self {
+        if dark() { Self::Dark } else { Self::Light }
     }
 
     pub fn is_dark(self) -> bool {
         matches!(self, Self::Dark)
     }
 
-    pub fn is_current(self, cx: &App) -> bool {
-        self == Self::current(cx)
+    pub fn is_current(self) -> bool {
+        self == Self::current()
     }
 }
 
-/// Const version of `gpui_kit::rgb` so the theme table can be a `const`.
+/// Const version of `nsh_core::prelude::rgb` so the theme table can be a `const`.
 const fn rgb(hex: u32) -> Rgba {
     let [_, r, g, b] = hex.to_be_bytes();
     Rgba {
@@ -82,14 +77,14 @@ const fn colors(
 
 pub const THEMES: &[SyntaxTheme] = &[
     SyntaxTheme {
-        name: "Tokyo Night",
-        dark: colors(0xBB9AF7, 0x9ECE6A, 0xFF9E64, 0x7AA2F7, 0x7DCFFF, 0x89DDFF),
-        light: colors(0x815AB4, 0x41A358, 0xD96E13, 0x3760BF, 0x6C7396, 0x99A7BD),
-    },
-    SyntaxTheme {
         name: "GitHub",
         dark: colors(0x79C0FF, 0xA5D6FF, 0x79C0FF, 0xFFA657, 0x8B949E, 0xC9D1D9),
         light: colors(0x0550AE, 0x116329, 0x0969DA, 0x8250DF, 0x59636E, 0x57606A),
+    },
+    SyntaxTheme {
+        name: "Tokyo Night",
+        dark: colors(0xBB9AF7, 0x9ECE6A, 0xFF9E64, 0x7AA2F7, 0x7DCFFF, 0x89DDFF),
+        light: colors(0x815AB4, 0x41A358, 0xD96E13, 0x3760BF, 0x6C7396, 0x99A7BD),
     },
     SyntaxTheme {
         name: "Catppuccin",
@@ -123,7 +118,7 @@ pub fn theme_names() -> Vec<&'static str> {
 }
 
 /// Resolve a theme by name (case-insensitive); unknown names fall back to
-/// "Tokyo Night".
+/// "GitHub".
 pub fn find(name: &str) -> Option<&'static SyntaxTheme> {
     THEMES.iter().find(|t| t.name.eq_ignore_ascii_case(name))
 }
@@ -132,14 +127,14 @@ pub fn fallback() -> &'static SyntaxTheme {
     &THEMES[0]
 }
 
-/// Syntax colors for the active gpui-kit theme.
-pub fn active(cx: &App) -> &'static SyntaxColors {
-    colors_for(SyntaxMode::current(cx), cx)
+/// Syntax colors for the active NSH theme.
+pub fn active() -> &'static SyntaxColors {
+    colors_for(SyntaxMode::current())
 }
 
 /// Syntax colors for a specific mode, resolved from persisted settings.
-pub fn colors_for(mode: SyntaxMode, cx: &App) -> &'static SyntaxColors {
-    colors_from_settings(mode, crate::views::settings::settings(cx))
+pub fn colors_for(mode: SyntaxMode) -> &'static SyntaxColors {
+    crate::views::settings::settings().with(|s| colors_from_settings(mode, s))
 }
 
 fn colors_from_settings(

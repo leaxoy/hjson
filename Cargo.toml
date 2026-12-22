@@ -4,28 +4,37 @@ version = "0.1.4"
 edition = "2024"
 
 [dependencies]
-anyhow = "1.0.105"
-futures = "0.3.34"
-gpui-kit = { version = "1.0.0", features = ["tree-sitter"] }
-# Direct only to switch on the inspector hooks the devtools panel reads.
-# Keep GPUI and its HTTP client compatible with gpui-kit's pinned snapshot.
-gpui = { version = "0.3.0", features = ["inspector"] }
-# Inspector overlay (element picker, box model, styles). Initialized only in
-# debug builds — see main.rs.
-gpui-devtools = "0.8.0"
-# HTTP/1.1 transport; reuse GPUI's blocking pool instead of a Tokio runtime.
-blocking = "1.7.0"
-ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "platform-verifier", "gzip", "socks-proxy", "win-system-proxy"] }
-# A single TLS crypto provider: avoid pulling in AWS-LC's C build as well.
-rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+nsh-core = "0.10.1"
+nsh-base = { version = "0.10.1", features = ["editor"] }
+nsh-icon = "0.2.5"
+nsh-icon-lucide = "0.2.5"
+# The desktop logger (`nsh_engine::logging`).
+nsh-engine = { version = "0.10.1", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 
-# Settings persistence.
-dirs = "7.0.0"
 json-patch = "6.0.0"
-rust-i18n = "4.2.4"
-sys-locale = "0.3.2"
+# Lists the installed monospace fonts for the code-font setting.
+fontdb = "0.24.0"
+
+[build-dependencies]
+# Compile the existing TOML catalogs for Cargo-only NSH roots.
+toml = "1.2.3"
+serde_json = "1.0.157"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "0.10.1", default-features = false, features = ["svg"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "0.10.1", default-features = false, features = ["svg", "net"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows = { version = "0.10.1", default-features = false, features = ["svg", "net"] }
+
+[dev-dependencies]
+nsh-testing = { version = "0.10.1", default-features = false }
+# File URL encoding/decoding in regression tests only.
+url = "2.5.9"
 
 [profile.dev]
 opt-level = 1

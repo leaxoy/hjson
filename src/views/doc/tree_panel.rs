@@ -1,276 +1,364 @@
 use super::*;
+use crate::components::json_tree::build_tree_items;
+use nsh_base::{TreeEntry, TreeItem};
 
-impl DocView {
-    pub(super) fn render_tree_panel(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let bg = cx.theme().background;
-        let doc = self.doc.clone();
-        let doc_view = cx.weak_entity();
-        self.tree_list.remeasure();
-        let query_active = self.query.is_some();
-        let match_count = self.match_count;
-        let search_placeholder = tr!("Search keys or values… (filters the tree)");
-        self.search.update(cx, |search, cx| {
-            search.set_placeholder(search_placeholder, window, cx)
-        });
+use nsh_core::element::desktop::{MenuItem, popup_menu};
 
-        let header = chrome::panel_toolbar(
-            "doc-tree-toolbar",
-            tr!("Tree"),
-            vec![if query_active {
-                chrome::stat(
-                    tr!(
-                        "Filtered · %{count} matches",
-                        count = match_count.to_string()
-                    ),
-                    cx,
-                )
-            } else {
-                chrome::stat(
-                    tr!("%{count} nodes", count = doc.nodes.len().to_string()),
-                    cx,
-                )
-            }],
-            vec![
-                div()
-                    .w(px(220.))
-                    .min_w(px(120.))
-                    .child(
-                        Input::new(&self.search)
-                            .small()
-                            .cleanable(true)
-                            .focus_bordered(false),
-                    )
-                    .into_any_element(),
-                Button::new("expand-all")
-                    .icon(IconName::ChevronsUpDown)
-                    .ghost()
-                    .small()
-                    .tooltip(format!(
-                        "{}{}",
-                        tr!("Expand all"),
-                        chrome::shortcut_suffix(&ExpandAll, window)
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.expand_tree_all(cx)))
-                    .into_any_element(),
-                Button::new("collapse-all")
-                    .icon(IconName::ChevronsDownUp)
-                    .ghost()
-                    .small()
-                    .tooltip(format!(
-                        "{}{}",
-                        tr!("Collapse all"),
-                        chrome::shortcut_suffix(&CollapseAll, window)
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| this.collapse_tree_all(cx)))
-                    .into_any_element(),
-            ],
-            cx,
-        );
-
-        let tree_view = JsonTreeView::new(JsonTreeViewProps {
-            doc: doc.clone(),
-            rows: self.tree_rows.clone(),
-            selected_node: self.selected_node,
-            list_state: self.tree_list.clone(),
-            focus_handle: self.tree_focus.clone(),
-            empty_message: tr!("No matching nodes"),
-            on_activate: Some(Rc::new({
-                let doc_view = doc_view.clone();
-                move |node_id, window, cx| {
-                    let _ = doc_view.update(cx, |doc_view, cx| {
-                        doc_view.activate_tree_node(node_id, window, cx);
-                    });
-                }
-            })),
-            on_context_menu: Some(Rc::new({
-                let doc = doc.clone();
-                let doc_view = doc_view.clone();
-                move |node_id, menu, window, cx| {
-                    node_context_menu(node_id, &doc, &doc_view, menu, window, cx)
-                }
-            })),
-            on_select_up: Some(Rc::new({
-                let doc_view = doc_view.clone();
-                move |window, cx| {
-                    let _ = doc_view.update(cx, |doc_view, cx| {
-                        doc_view.move_tree_selection(-1, window, cx);
-                    });
-                }
-            })),
-            on_select_down: Some(Rc::new({
-                let doc_view = doc_view.clone();
-                move |window, cx| {
-                    let _ = doc_view.update(cx, |doc_view, cx| {
-                        doc_view.move_tree_selection(1, window, cx);
-                    });
-                }
-            })),
-            on_select_left: Some(Rc::new({
-                let doc_view = doc_view.clone();
-                move |window, cx| {
-                    let _ = doc_view.update(cx, |doc_view, cx| {
-                        doc_view.collapse_tree_selection(window, cx);
-                    });
-                }
-            })),
-            on_select_right: Some(Rc::new({
-                let doc_view = doc_view.clone();
-                move |_, cx| {
-                    let _ = doc_view.update(cx, |doc_view, cx| {
-                        doc_view.expand_tree_selection(cx);
-                    });
-                }
-            })),
-            on_confirm: Some(Rc::new({
-                let doc_view = doc_view.clone();
-                move |_, cx| {
-                    let _ = doc_view.update(cx, |doc_view, cx| {
-                        doc_view.confirm_tree_selection(cx);
-                    });
-                }
-            })),
+#[component]
+pub(super) fn TreePanel() -> impl IntoElement {
+    let app = crate::app::context();
+    let state = super::context();
+    let settings = crate::views::settings::settings();
+    let model = computed(move || {
+        state.doc.with(|doc| {
+            build_tree_items(
+                doc,
+                (!state.query.get().is_empty())
+                    .then(|| state.query.get().to_lowercase())
+                    .as_deref(),
+                settings.with(|s| s.sort_object_keys),
+            )
         })
-        .render(window, cx);
-
-        v_flex()
-            .size_full()
-            .bg(bg)
-            .child(header)
-            .child(div().flex_1().min_h_0().relative().p_1().child(tree_view))
-            .into_any_element()
-    }
-}
-
-/// The right-click menu for a node: copies with paths.
-fn node_context_menu(
-    id: usize,
-    doc: &JsonTree,
-    doc_view: &WeakEntity<DocView>,
-    menu: PopupMenu,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
-    let node = &doc.nodes[id];
-    let json_path = doc.json_path(id);
-
-    let open_node = {
-        let doc_view = doc_view.clone();
-        PopupMenuItem::new(tr!("Open node in new tab"))
-            .icon(IconName::ExternalLink)
-            .on_click(move |_, window, cx| {
-                let _ = doc_view.update(cx, |doc_view, cx| {
-                    doc_view.open_node_in_new_tab(id, window, cx);
-                });
-            })
-    };
-    let parse_string = {
-        let doc_view = doc_view.clone();
-        let text = string_value_text(doc, id).unwrap_or_default();
-        let can_parse = is_json_text(&text);
-        PopupMenuItem::new(tr!("Parse string and open in new tab"))
-            .icon(IconName::FileBraces)
-            .disabled(!can_parse)
-            .on_click(move |_, window, cx| {
-                let _ = doc_view.update(cx, |doc_view, cx| {
-                    doc_view.open_json_string_node_in_new_tab(id, window, cx);
-                });
-            })
-    };
-    let copy_key = {
-        let doc_view = doc_view.clone();
-        let text = node.key.clone().unwrap_or_default();
-        PopupMenuItem::new(tr!("Copy key"))
-            .icon(IconName::Quote)
-            .disabled(node.key.is_none())
-            .on_click(move |_, _, cx| {
-                copy_via_doc_view(&doc_view, text.clone(), tr!("Key copied").to_string(), cx);
-            })
-    };
-    let copy_value = copy_item(
-        tr!("Copy value"),
-        IconName::Copy,
-        value_to_copy(doc, id),
-        tr!("Value copied"),
-        doc_view,
-    );
-    let copy_string = {
-        let doc_view = doc_view.clone();
-        let text = scalar_value_text(doc, id);
-        PopupMenuItem::new(tr!("Copy string without quotes"))
-            .icon(IconName::Quote)
-            .disabled(node.typ != JsonType::String)
-            .on_click(move |_, _, cx| {
-                copy_via_doc_view(
-                    &doc_view,
-                    text.clone(),
-                    tr!("String copied").to_string(),
-                    cx,
-                );
-            })
-    };
-    let copy_pretty = copy_item(
-        tr!("Copy subtree (formatted)"),
-        IconName::FileBraces,
-        doc.subtree_json(id).unwrap_or_default(),
-        tr!("Formatted subtree copied"),
-        doc_view,
-    );
-    let copy_compact = copy_item(
-        tr!("Copy subtree (compact)"),
-        IconName::Braces,
-        doc.subtree_json_compact(id).unwrap_or_default(),
-        tr!("Compact subtree copied"),
-        doc_view,
-    );
-    let copy_all = copy_item(
-        tr!("Copy all JSON"),
-        IconName::Copy,
-        doc.pretty.clone(),
-        tr!("Everything copied"),
-        doc_view,
-    );
-
-    let paths_menu = {
-        let doc_view = doc_view.clone();
-        let entries = [
-            ("JSONPath", doc.json_path(id), IconName::Hash),
-            ("JSON Pointer", doc.json_pointer(id), IconName::GitBranch),
-            ("jq", doc.jq_path(id), IconName::Terminal),
-        ];
-        PopupMenu::build(window, cx, |sub, _, _| {
-            let mut menu = sub;
-            for (label, path, icon) in entries {
-                let doc_view = doc_view.clone();
-                let toast = tr!("%{label} path copied", label = label).to_string();
-                menu = menu.item(
-                    PopupMenuItem::new(format!("{label} — {path}"))
-                        .icon(icon)
-                        .on_click(move |_, _, cx| {
-                            copy_via_doc_view(&doc_view, path.clone(), toast.clone(), cx);
-                        }),
+    });
+    let focused = signal(false);
+    state.tree_focus_ref.on_focus_in(move || focused.set(true));
+    state
+        .tree_focus_ref
+        .on_focus_out(move || focused.set(false));
+    // Tree owns its arrows, selection and scrolling. Only cross-pane Tab is ours.
+    effect(move || {
+        if focused.get() && state.pane.get() == 0 {
+            for key in ["tab", "shift+tab"] {
+                on_key_with(
+                    key,
+                    KeyOptions {
+                        for_focus: true,
+                        ..Default::default()
+                    },
+                    move |_| {
+                        state.owner.run(|| {
+                            spawn(async move {
+                                next_frame().await;
+                                if let Some(api) = state.editor.api::<EditorApi>() {
+                                    api.focus();
+                                    state.raw_focused.set(true);
+                                }
+                            })
+                        });
+                    },
                 );
             }
-            menu
+        }
+    });
+    let header = chrome::strip()
+        .test_id("tree-toolbar")
+        .child(text(crate::i18n::ui_tr!("Tree")).font_weight(FontWeight::SEMIBOLD))
+        .child(chrome::stat(move || {
+            if state.query.get().is_empty() {
+                format!("{} nodes", state.doc.with(|d| d.nodes.len()))
+            } else {
+                format!("Filtered · {} matches", model.with(|m| m.1))
+            }
+        }))
+        .child(chrome::spacer())
+        .child(
+            chrome::field(
+                state.query,
+                crate::tr!("Search keys or values… (filters the tree)"),
+            )
+            .element_ref(&state.search_ref)
+            .test_id("tree-search")
+            .w(px(220.))
+            .min_w(px(100.)),
+        )
+        .child(
+            chrome::icon_button(
+                crate::components::icons::Icon::Expand,
+                crate::i18n::ui_tr!("Expand all"),
+                || false,
+                move || state.expand_all(),
+            )
+            .test_id("tree-expand"),
+        )
+        .child(
+            chrome::icon_button(
+                crate::components::icons::Icon::Collapse,
+                crate::i18n::ui_tr!("Collapse all"),
+                || false,
+                move || state.collapse_all(),
+            )
+            .test_id("tree-collapse"),
+        );
+    let tree = nsh_base::tree()
+        .component_ref(&state.tree_ref)
+        .items(move || model.with(|m| m.0.clone()))
+        .expanded(move || {
+            if state.query.get().is_empty() {
+                let mut ids: Vec<usize> = state.expanded.with(|ids| ids.iter().copied().collect());
+                ids.sort_unstable();
+                Some(
+                    ids.into_iter()
+                        .map(|id| SharedString::from(id.to_string()))
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                // Filtering reveals matching ancestors without mutating saved expansion.
+                Some(model.with(|m| expanded_items(&m.0)))
+            }
+        })
+        .selected(move || {
+            state
+                .selected
+                .get()
+                .map(|id| SharedString::from(id.to_string()))
+        })
+        .on_expanded_change(move |ids: &Vec<SharedString>| {
+            if state.query.get_untracked().is_empty() {
+                state
+                    .expanded
+                    .set(ids.iter().filter_map(|id| id.parse().ok()).collect());
+            }
+        })
+        .on_selected_change(move |id: &SharedString| {
+            if let Ok(id) = id.parse() {
+                state.select(id);
+            }
+        })
+        .on_context_menu(move |_: &ContextMenuEvent| {
+            if let Some(id) = state.selected.get_untracked() {
+                node_menu(app, state, id);
+            }
+        })
+        .accessibility_label(crate::i18n::ui_tr!("Tree"))
+        .item_class("group")
+        .render_item(move |entry: &TreeEntry| render_node(app, state, entry))
+        .flex_1()
+        .min_h_0();
+    nsh_core::prelude::view()
+        .test_id("tree-pane")
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .app_class(move || {
+            if state.pane.get() == 1 {
+                Some(SharedString::from("hidden"))
+            } else {
+                None
+            }
+        })
+        .child(header)
+        .child(
+            nsh_core::prelude::view()
+                .element_ref(&state.tree_focus_ref)
+                .test_id("json-tree")
+                .bg(chrome::background)
+                .flex_1()
+                .min_h_0()
+                .child(tree),
+        )
+        .into_element()
+}
+
+fn expanded_items(items: &[TreeItem]) -> Vec<SharedString> {
+    let mut ids = Vec::new();
+    let mut stack: Vec<_> = items.iter().collect();
+    while let Some(item) = stack.pop() {
+        if item.expandable || !item.children.is_empty() {
+            ids.push(item.id.clone());
+            stack.extend(&item.children);
+        }
+    }
+    ids
+}
+
+fn render_node(app: HJsonApp, state: DocState, entry: &TreeEntry) -> AnyElement {
+    let id = entry.id.parse::<usize>().expect("JSON node id");
+    let depth = entry.depth;
+    let folder = entry.folder;
+    let settings = crate::views::settings::settings();
+    let typ = move || {
+        state.doc.with(|d| {
+            d.nodes
+                .get(id)
+                .map_or(crate::json_model::JsonType::Null, |n| n.typ)
         })
     };
+    nsh_core::prelude::view()
+        .test_id(&format!("tree-node-{id}"))
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .pr(px(12.))
+        .pl(px(8. + depth as f32 * 16.))
+        .h(move || px(settings.with(|s| s.row_height() + 6.)))
+        .bg(move || {
+            if state.selected.get() == Some(id) {
+                chrome::hover_background()
+            } else {
+                chrome::background()
+            }
+        })
+        .app_class("hover:bg-secondary")
+        .font_family(move || settings.with(|s| s.mono_family()))
+        .text_size(move || px(settings.with(|s| s.json_font())))
+        .on_context_menu(move |_: &ContextMenuEvent| node_menu(app, state, id))
+        .child(
+            nsh_icon::icon(nsh_icon_lucide::Lucide::ChevronRight)
+                .size(px(10.))
+                .app_class("group-aria-expanded:rotate-90")
+                .style_when(move || !folder, |s| s.opacity(0.))
+                .text_color(chrome::muted),
+        )
+        .child(
+            nsh_icon::icon(move || crate::components::icons::json_type(typ()))
+                .size(px(16.))
+                .text_color(move || type_color(typ())),
+        )
+        .child(
+            text(move || {
+                state.doc.with(|d| {
+                    d.nodes.get(id).map_or(String::new(), |n| {
+                        if n.parent.is_none() {
+                            String::new()
+                        } else {
+                            n.key
+                                .clone()
+                                .or_else(|| n.index.map(|i| format!("[{i}]")))
+                                .unwrap_or_default()
+                        }
+                    })
+                })
+            })
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(chrome::foreground)
+            .truncate()
+            .min_w_0(),
+        )
+        .child(
+            text(move || {
+                state.doc.with(|d| {
+                    d.nodes
+                        .get(id)
+                        .map_or("", |n| if n.parent.is_some() { ":" } else { "" })
+                })
+            })
+            .text_color(chrome::muted),
+        )
+        .child(
+            text(move || {
+                state
+                    .doc
+                    .with(|d| d.nodes.get(id).map_or(String::new(), |n| n.summary.clone()))
+            })
+            .text_color(move || type_color(typ()))
+            .truncate()
+            .min_w_0(),
+        )
+        .child(chrome::spacer())
+        .child(
+            text(move || {
+                state.doc.with(|d| {
+                    d.nodes.get(id).map_or(String::new(), |n| match n.typ {
+                        crate::json_model::JsonType::Object => format!(
+                            "· {} {}",
+                            n.children.len(),
+                            if n.children.len() == 1 { "key" } else { "keys" }
+                        ),
+                        crate::json_model::JsonType::Array => format!(
+                            "· {} {}",
+                            n.children.len(),
+                            if n.children.len() == 1 {
+                                "item"
+                            } else {
+                                "items"
+                            }
+                        ),
+                        _ => String::new(),
+                    })
+                })
+            })
+            .text_color(chrome::muted)
+            .flex_shrink_0(),
+        )
+        .child(
+            text(move || {
+                state
+                    .doc
+                    .with(|d| crate::json_model::hints::timestamp_hint(d, id).unwrap_or_default())
+            })
+            .text_color(chrome::muted)
+            .text_size(px(11.))
+            .truncate(),
+        )
+        .into_element()
+}
 
-    menu.max_w(px(560.))
-        .label(format!("{} · {}", json_path, node.typ.label()))
-        .separator()
-        .item(open_node)
-        .item(parse_string)
-        .separator()
-        .item(copy_key)
-        .item(copy_value)
-        .item(copy_string)
-        .item(copy_pretty)
-        .item(copy_compact)
-        .separator()
-        .item(PopupMenuItem::submenu(tr!("Copy path…"), paths_menu))
-        .separator()
-        .item(copy_all)
+fn node_menu(app: HJsonApp, state: DocState, id: usize) {
+    let doc = state.doc.get_untracked();
+    let mut items = vec![];
+    for (label, value) in [
+        (
+            crate::tr!("Copy key").to_string(),
+            doc.nodes[id].key.clone().unwrap_or_default(),
+        ),
+        (
+            crate::tr!("Copy value").to_string(),
+            doc.subtree_json_compact(id).unwrap_or_default(),
+        ),
+        (
+            crate::tr!("Copy subtree (formatted)").to_string(),
+            doc.subtree_json(id).unwrap_or_default(),
+        ),
+        (
+            crate::tr!("Copy subtree (compact)").to_string(),
+            doc.subtree_json_compact(id).unwrap_or_default(),
+        ),
+        (
+            crate::tr!("Copy all JSON").to_string(),
+            state.raw.get_untracked(),
+        ),
+        ("JSONPath".into(), doc.json_path(id)),
+        ("JSON Pointer".into(), doc.json_pointer(id)),
+        ("jq".into(), doc.jq_path(id)),
+    ] {
+        items.push(MenuItem::new(label).on_select(move || {
+            drop(set_clipboard_text(value.clone()));
+        }));
+    }
+    let text = doc.subtree_json(id).unwrap_or_default();
+    let title = doc.json_path(id);
+    items.push(
+        MenuItem::new(crate::tr!("Open node in new tab").to_string()).on_select(move || {
+            if let Ok(doc) =
+                crate::document::from_text(SourceKind::Manual, title.clone(), text.clone(), None)
+            {
+                app.loaded(doc, None);
+            }
+        }),
+    );
+    if let Some(value) = doc.resolve_ref(id).and_then(|v| v.as_str()) {
+        let copy = value.to_string();
+        items.push(
+            MenuItem::new(crate::tr!("Copy string without quotes").to_string()).on_select(
+                move || {
+                    drop(set_clipboard_text(copy.clone()));
+                },
+            ),
+        );
+        let value = value.to_string();
+        items.push(
+            MenuItem::new(crate::tr!("Parse string and open in new tab").to_string()).on_select(
+                move || match crate::document::from_manual(
+                    value.clone(),
+                    crate::document::SourceKind::Manual
+                        .default_title()
+                        .to_string(),
+                ) {
+                    Ok(doc) => app.loaded(doc, None),
+                    Err(error) => app.error(error.message()),
+                },
+            ),
+        );
+    }
+    drop(popup_menu(items));
 }

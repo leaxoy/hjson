@@ -1,216 +1,161 @@
 use super::*;
+use crate::components::icons::Icon;
 
-impl DocView {
-    pub(super) fn render_raw_panel(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let bg = cx.theme().background;
-        let (wrap_raw_lines, line_numbers, line_h, mono) = {
-            let settings = crate::views::settings::settings(cx);
-            (
-                settings.wrap_raw_lines,
-                settings.line_numbers,
-                settings.row_height(),
-                settings.mono_family(cx),
+#[derive(Clone, PartialEq, Props)]
+pub(super) struct RawPanelProps {
+    pub tab_id: u64,
+}
+
+#[component]
+pub(super) fn RawPanel(props: RawPanelProps) -> impl IntoElement {
+    let app = crate::app::context();
+    let state = super::context();
+    let id = props.tab_id;
+    let settings = crate::views::settings::settings();
+    let header = chrome::strip()
+        .test_id("raw-toolbar")
+        .child(text(crate::i18n::ui_tr!("Raw")).font_weight(FontWeight::SEMIBOLD))
+        .child(chrome::stat(move || {
+            format!("{} lines", state.raw.with(|s| s.lines().count()))
+        }))
+        .child(chrome::stat(move || {
+            crate::app::history::human_size(state.raw.with(|s| s.len()))
+        }))
+        .child(when(
+            move || state.doc.with(|d| d.decoded_strings > 0),
+            move || {
+                chrome::stat(move || {
+                    format!(
+                        "{} JSON strings decoded",
+                        state.doc.with(|d| d.decoded_strings)
+                    )
+                })
+            },
+        ))
+        .child(chrome::spacer())
+        .child(
+            chrome::icon_button(
+                Icon::File,
+                crate::i18n::ui_tr!("Reload"),
+                || false,
+                move || {
+                    source_menu::menu(app, Some(LoadSlot::Replace(id)), state.url.get_untracked())
+                },
             )
-        };
-        self.raw_editor.update(cx, |editor, cx| {
-            editor.set_soft_wrap(wrap_raw_lines, window, cx);
-            editor.set_line_number(line_numbers, window, cx);
-        });
-        let raw_focus = self.raw_editor.focus_handle(cx);
-        let raw_text = self.raw_text(cx);
-        let line_count = raw_text.lines().count();
-        let byte_size = raw_text.len();
-        let edit_tooltip = if self.raw_editable {
-            tr!("Disable raw editing")
-        } else {
-            tr!("Enable raw editing")
-        };
-        let mut stats = vec![
-            chrome::stat(tr!("%{count} lines", count = line_count.to_string()), cx),
-            crate::app::human_size(byte_size, cx),
-        ];
-        if self.doc.decoded_strings > 0 {
-            stats.push(chrome::stat(
-                tr!(
-                    "%{count} JSON strings decoded",
-                    count = self.doc.decoded_strings.to_string()
-                ),
-                cx,
-            ));
-        }
-        let header = chrome::panel_toolbar(
-            "doc-raw-toolbar",
-            tr!("Raw"),
-            stats,
-            vec![
-                source_menu::header_load_button(
-                    "reload-doc",
-                    tr!("Reload this document from its source, or switch to another"),
-                    (),
-                    LoadOptions {
-                        url: self.url.clone(),
-                        history: source_menu::history_of(&self.app, cx),
-                    },
-                    cx.weak_entity(),
-                ),
-                Button::new("toggle-raw-editable")
-                    .icon(if self.raw_editable {
-                        IconName::LockOpen
-                    } else {
-                        IconName::Pencil
-                    })
-                    .ghost()
-                    .small()
-                    .selected(self.raw_editable)
-                    .accessibility_label(edit_tooltip.clone())
-                    .tooltip(edit_tooltip)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_raw_editable(window, cx);
-                    }))
-                    .into_any_element(),
-                Button::new("toggle-raw-line-numbers")
-                    .icon(IconName::ListOrdered)
-                    .ghost()
-                    .small()
-                    .selected(line_numbers)
-                    .accessibility_label(tr!("Show line numbers"))
-                    .tooltip(tr!("Show line numbers"))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        crate::views::settings::update_settings(cx, |settings| {
-                            settings.line_numbers = !settings.line_numbers;
-                        });
-                    }))
-                    .into_any_element(),
-                Button::new("expand-raw-folds")
-                    .icon(IconName::ChevronsUpDown)
-                    .ghost()
-                    .small()
-                    .tooltip(format!(
-                        "{}{}",
-                        tr!("Expand all"),
-                        chrome::shortcut_suffix(&ExpandAll, window)
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.set_raw_depth(true, window, cx);
-                    }))
-                    .into_any_element(),
-                Button::new("collapse-raw-folds")
-                    .icon(IconName::ChevronsDownUp)
-                    .ghost()
-                    .small()
-                    .tooltip(format!(
-                        "{}{}",
-                        tr!("Collapse all"),
-                        chrome::shortcut_suffix(&CollapseAll, window)
-                    ))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.set_raw_depth(false, window, cx);
-                    }))
-                    .into_any_element(),
-                Button::new("compare-doc")
-                    .icon(gpui_kit::assets::IconName::GitCompare)
-                    .ghost()
-                    .small()
-                    .tooltip(tr!(
-                        "Put this document on side A and compare it with another"
-                    ))
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        let document = match this.diff_snapshot(cx) {
-                            Ok(document) => document,
-                            Err(err) => {
-                                this.say(false, err.message(), cx);
-                                return;
-                            }
-                        };
-                        this.app
-                            .update(cx, |app, cx| app.new_diff_tab(Some((0, document)), cx))
-                            .ok();
-                        cx.notify();
-                    }))
-                    .into_any_element(),
-                Button::new("copy-raw")
-                    .icon(IconName::Copy)
-                    .ghost()
-                    .small()
-                    .tooltip(tr!("Copy all JSON"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let text = this.raw_text(cx);
-                        this.copy_text(text, tr!("All JSON copied").to_string(), cx);
-                    }))
-                    .into_any_element(),
-                Button::new("save-json")
-                    .icon(IconName::Download)
-                    .ghost()
-                    .small()
-                    .tooltip(tr!("Save JSON"))
-                    .dropdown_menu({
-                        let doc_view = cx.weak_entity();
-                        move |menu, _, _| {
-                            let pretty_doc_view = doc_view.clone();
-                            let compact_doc_view = doc_view.clone();
-                            menu.item(
-                                PopupMenuItem::new(tr!("Save formatted JSON"))
-                                    .icon(IconName::FileBraces)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = pretty_doc_view.update(cx, |doc_view, cx| {
-                                            doc_view.save_json(false, cx)
-                                        });
-                                    }),
+            .test_id("doc-reload"),
+        )
+        .child(
+            chrome::icon_toggle(
+                Icon::Pencil,
+                crate::i18n::ui_tr!("Edit / Lock"),
+                move || state.editable.get(),
+                move || state.lock(),
+            )
+            .test_id("doc-edit"),
+        )
+        .child(
+            chrome::icon_toggle(
+                Icon::Lines,
+                crate::i18n::ui_tr!("Show line numbers"),
+                move || settings.with(|s| s.line_numbers),
+                || crate::views::settings::update_settings(|s| s.line_numbers = !s.line_numbers),
+            )
+            .test_id("doc-line-numbers"),
+        )
+        .child(chrome::icon_button(
+            Icon::Expand,
+            crate::i18n::ui_tr!("Expand all"),
+            || false,
+            move || state.expand_all(),
+        ))
+        .child(chrome::icon_button(
+            Icon::Collapse,
+            crate::i18n::ui_tr!("Collapse all"),
+            || false,
+            move || state.collapse_all(),
+        ))
+        .child(
+            chrome::icon_button(
+                Icon::Compare,
+                crate::i18n::ui_tr!("Compare"),
+                || false,
+                move || {
+                    let doc = state.doc.get_untracked();
+                    app.new_diff(Some(LoadedDocument {
+                        kind: state.kind,
+                        title: app
+                            .current()
+                            .map_or("JSON".into(), |t| t.title.get_untracked()),
+                        text: doc.source_text.clone(),
+                        url: state.url.get_untracked(),
+                        parsed: doc,
+                    }));
+                },
+            )
+            .test_id("doc-compare"),
+        )
+        .child(
+            chrome::icon_button(
+                Icon::Copy,
+                crate::i18n::ui_tr!("Copy all JSON"),
+                || false,
+                move || {
+                    drop(set_clipboard_text(state.raw.get_untracked()));
+                },
+            )
+            .test_id("doc-copy"),
+        )
+        .child(
+            chrome::icon_button(
+                Icon::Download,
+                crate::i18n::ui_tr!("Export"),
+                || false,
+                move || {
+                    use nsh_core::element::desktop::{MenuItem, popup_menu};
+                    drop(popup_menu(vec![
+                        MenuItem::new(crate::tr!("Save formatted JSON").to_string()).on_select(
+                            move || {
+                                source_menu::export(
+                                    app,
+                                    state.raw.get_untracked(),
+                                    "document.json".into(),
+                                )
+                            },
+                        ),
+                        MenuItem::new(crate::tr!("Save compact JSON").to_string()).on_select(
+                            move || match serde_json::from_str::<serde_json::Value>(
+                                &state.raw.get_untracked(),
                             )
-                            .item(
-                                PopupMenuItem::new(tr!("Save compact JSON"))
-                                    .icon(IconName::Braces)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = compact_doc_view.update(cx, |doc_view, cx| {
-                                            doc_view.save_json(true, cx)
-                                        });
-                                    }),
-                            )
-                        }
-                    })
-                    .into_any_element(),
-            ],
-            cx,
+                            .and_then(|v| serde_json::to_string(&v))
+                            {
+                                Ok(text) => source_menu::export(app, text, "document.json".into()),
+                                Err(error) => app.error(error),
+                            },
+                        ),
+                    ]));
+                },
+            )
+            .test_id("doc-export"),
         );
-        let font_size = (line_h - 8.0).max(1.0);
-        let body = Editor::new(&self.raw_editor)
-            .readonly(!self.raw_editable)
-            .appearance(false)
-            .bordered(false)
-            .size_full()
-            .font_family(mono)
-            .text_size(px(font_size))
-            .line_height(px(line_h))
-            .aria_label(tr!("Raw JSON"));
-        v_flex()
-            .size_full()
-            .bg(bg)
-            .child(header)
-            .child(
-                v_flex()
-                    .id("raw-scroll")
-                    .relative()
-                    .flex_1()
-                    .size_full()
-                    .py_1()
-                    .key_context(RAW_CONTEXT)
-                    .track_focus(&raw_focus)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.focus_raw_editor(window, cx);
-                    }))
-                    .child(body),
-            )
-            .when(self.doc.pretty.is_empty(), |this| {
-                this.child(chrome::empty_state(
-                    IconName::FileText,
-                    tr!("Empty document"),
-                    None,
-                ))
-            })
-            .into_any_element()
-    }
+    nsh_core::prelude::view()
+        .test_id("raw-pane")
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .child(header)
+        .child(
+            json_text::editor(state.raw, &state.editor)
+                .bg(chrome::background)
+                .test_id("doc-editor")
+                .read_only(move || !state.editable.get())
+                .highlighting(false)
+                .on_focus(move || state.raw_focused.set(true))
+                .on_blur(move || state.raw_focused.set(false))
+                .decorations(move || json_text::syntax_decorations(&state.raw.get()))
+                .on_change(move |text: &SharedString| {
+                    state.raw.set(text.to_string());
+                    state.sync(text.to_string());
+                }),
+        )
+        .into_element()
 }

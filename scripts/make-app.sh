@@ -14,7 +14,7 @@ set -euo pipefail
 MODE="${1:-debug}"
 ROOT="${0:A:h:h}"
 APP_NAME="HJson"
-BUNDLE_ID="com.hjson.viewer"
+BUNDLE_ID="com.leaxoy.hjson"
 TARGET="${TARGET:-}"
 VERSION="${VERSION:-$("$ROOT/scripts/version.sh")}"
 BUILD_DIR="$ROOT/target/${TARGET:+$TARGET/}$MODE"
@@ -84,7 +84,7 @@ cat > "$DIST_APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
-  <key>LSMinimumSystemVersion</key><string>10.15</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
   <key>CFBundleDocumentTypes</key>

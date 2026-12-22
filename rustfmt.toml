@@ -1,0 +1,8 @@
+# Shared stable-rustfmt defaults. Run `python3 scripts/format-rust.py`.
+# Rustfmt preserves item-boundary spacing inserted by that wrapper; do not set
+# blank_lines_lower_bound = 1: it also separates attributes and body statements.
+edition = "2024"
+style_edition = "2024"
+max_width = 100
+tab_spaces = 4
+newline_style = "Unix"

@@ -1,251 +1,236 @@
-use gpui_kit::component::{
-    ActiveTheme, Icon, Selectable as _, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    input::{Escape, Input},
-    tab::{Tab, TabBar},
-    v_flex,
-};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{
-    AppContext as _, Context, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+use super::*;
+use crate::components::{
+    chrome,
+    icons::{self, Icon},
 };
 
-use crate::components::chrome;
-use crate::tr;
+use chrome::ChromeSurface;
 
-use super::{CloseTab, DiffTab, HJsonApp, NewTab, TabPage, ToggleHistory};
-
-#[derive(Clone, Copy)]
-struct TabDrag {
-    from: usize,
-}
-
-struct TabDragPreview;
-
-impl Render for TabDragPreview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .w(px(96.))
-            .h(px(24.))
-            .rounded_md()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-    }
-}
-
-impl HJsonApp {
-    /// The tab strip: gpui-component's `TabBar` in its folder variant, so the
-    /// bar surface, the selected tab and its curves into the content all come
-    /// from the same theme tokens as the rest of the chrome. The new-tab
-    /// buttons dock at the right end.
-    fn render_tab_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let app = cx.entity();
-        let primary = cx.theme().primary;
-
-        let mut tabs = Vec::with_capacity(self.tabs.len());
-        for (ix, page) in self.tabs.iter().enumerate() {
-            let (icon, label) = match page {
-                TabPage::Home(_) => (gpui_kit::assets::IconName::House, tr!("Home")),
-                TabPage::Doc(doc_view) => {
-                    let doc_view = doc_view.read(cx);
-                    (doc_view.kind.icon(), doc_view.title.clone())
-                }
-                TabPage::Diff(view) => {
-                    let view = view.read(cx);
-                    (
-                        gpui_kit::assets::IconName::GitCompare,
-                        crate::views::diff::tab_title(view),
-                    )
-                }
+#[component]
+pub(super) fn AppShell() -> impl IntoElement {
+    let app = super::context();
+    let settings = crate::views::settings::settings();
+    let tabs = each(
+        move || app.tabs.get(),
+        |t| t.id,
+        move |tab, _| {
+            let t = tab.get_untracked();
+            let id = t.id;
+            let title = t.title;
+            let glyph = match t.page {
+                TabPage::Home => Icon::Home,
+                TabPage::Doc(doc) => icons::source(doc.kind),
+                TabPage::Diff(_) => Icon::Compare,
             };
-            let editing_title = self
-                .title_editor
-                .as_ref()
-                .is_some_and(|editor| editor.tab == ix);
-            let title_child = if editing_title {
-                let input = self
-                    .title_editor
-                    .as_ref()
-                    .map(|editor| editor.input.clone())
-                    .expect("checked above");
-                let cancel = app.clone();
-                div()
-                    .w(px(150.))
-                    .on_action(move |_: &Escape, _, cx| {
-                        cx.stop_propagation();
-                        cancel.update(cx, |app, cx| app.cancel_title_edit(cx));
-                    })
-                    .child(Input::new(&input).small().w_full().focus_bordered(false))
-                    .into_any_element()
-            } else {
-                div().min_w_0().truncate().child(label).into_any_element()
-            };
-            let edit = app.clone();
-            let reorder = app.clone();
-            let tab = Tab::new()
+            let is_home = matches!(t.page, TabPage::Home);
+            let tab = nsh_base::tab()
+                .test_id(&format!("document-tab-{id}"))
+                .selected(move || app.active.get() == id)
+                .accessibility_label(move || Some(SharedString::from(title.get())))
+                .on_press(move |_: &()| app.active.set(id))
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .h(px(32.))
+                .px(px(10.))
+                .rounded_t(px(8.))
+                .max_w(px(240.))
+                .min_w(px(110.))
+                .bg(move || {
+                    if app.active.get() == id {
+                        chrome::background()
+                    } else {
+                        chrome::inactive_tab_background()
+                    }
+                })
                 .child(
-                    h_flex()
-                        .min_w_0()
+                    view()
+                        .flex_row()
                         .items_center()
-                        .gap_1()
-                        .when(!editing_title && self.tab_can_rename(ix), |this| {
-                            this.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                                if event.click_count >= 2 {
-                                    cx.stop_propagation();
-                                    edit.update(cx, |app, cx| app.start_title_edit(ix, window, cx));
-                                }
-                            })
-                        })
-                        .child(Icon::new(icon).small())
-                        .child(title_child),
-                )
-                .when(!editing_title && self.tabs.len() > 1, |tab| {
-                    tab.on_drag(TabDrag { from: ix }, |_, _, _, cx| {
-                        cx.new(|_| TabDragPreview)
-                    })
-                    .on_drop(move |dragged: &TabDrag, _, cx| {
-                        reorder.update(cx, |app, cx| app.reorder_tab(dragged.from, ix, cx));
-                    })
-                });
-            // A lone home page has nowhere to go back to, so only it loses the
-            // close button; a lone doc or diff tab still closes onto home.
-            let can_close = self.tabs.len() > 1 || !matches!(page, TabPage::Home(_));
-            tabs.push(if can_close {
-                tab.suffix(
-                    Button::new(format!("close-tab-{ix}"))
-                        .icon(gpui_kit::assets::IconName::X)
-                        .ghost()
-                        .with_size(gpui_kit::component::Size::XSmall)
-                        .mr_2()
-                        .tooltip(format!(
-                            "{}{}",
-                            tr!("Close tab"),
-                            chrome::shortcut_suffix(&CloseTab, window)
-                        ))
-                        .on_click({
-                            let app = app.clone();
-                            move |_, _, cx| {
-                                // Don't let the click also switch tabs.
-                                cx.stop_propagation();
-                                app.update(cx, |app, cx| app.close_tab_at(ix, cx));
+                        .gap(px(6.))
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(32.))
+                        .test_id(&format!("document-tab-label-{id}"))
+                        .window_drag(false)
+                        // Rename is an app action, not part of NSH Tab's API.
+                        .on_press(move |event: &PressEvent| {
+                            app.active.set(id);
+                            if event.clicks == 2 {
+                                app.rename(id);
                             }
-                        }),
+                        })
+                        .child(icons::icon(glyph).w(px(14.)).h(px(14.)))
+                        .child(text(move || title.get()).truncate().text_size(px(13.))),
                 )
-            } else {
-                tab
-            });
-        }
-
-        TabBar::new("tab-bar")
-            .flex_shrink_0()
-            .folder()
-            .max_width(px(240.))
-            .selected_index(self.active)
-            .children(tabs)
-            .prefix(
-                h_flex().items_center().pl_2().child(
-                    Button::new("toggle-history-button")
-                        .icon(gpui_kit::assets::IconName::PanelLeft)
-                        .ghost()
-                        .small()
-                        // `selected` paints the on-state; `toggled` only carries
-                        // the pressed metadata, so the button needs both.
-                        .selected(self.history_open)
-                        .toggled(self.history_open)
-                        .when(self.history_open, |b| b.text_color(primary))
-                        .tooltip(format!(
-                            "{}{}",
-                            tr!("History"),
-                            chrome::shortcut_suffix(&ToggleHistory, window)
-                        ))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_history(cx))),
-                ),
+                .child(when(
+                    move || app.tabs.with(|tabs| tabs.len() > 1) || !is_home,
+                    move || {
+                        chrome::icon_button(
+                            Icon::Close,
+                            crate::i18n::ui_tr!("Close tab"),
+                            || false,
+                            move || app.close(id),
+                        )
+                        .test_id(&format!("document-tab-close-{id}"))
+                    },
+                ))
+                .on_context_menu(move |_: &ContextMenuEvent| {
+                    use nsh_core::element::desktop::{MenuItem, popup_menu};
+                    let mut items = vec![
+                        MenuItem::new(crate::tr!("Close tab").to_string())
+                            .on_select(move || app.close(id)),
+                        MenuItem::new(crate::tr!("Rename tab").to_string())
+                            .on_select(move || app.rename(id)),
+                    ];
+                    for dest in app.tabs.get_untracked() {
+                        let to = dest.id;
+                        if to != id {
+                            items.push(
+                                MenuItem::new(format!(
+                                    "Move before {}",
+                                    dest.title.get_untracked()
+                                ))
+                                .on_select(move || app.reorder(id, to)),
+                            );
+                        }
+                    }
+                    drop(popup_menu(items));
+                })
+                .into_element();
+            // NSH Tab owns navigation/semantics; this thin wrapper adds app-specific DnD.
+            view()
+                .test_id(&format!("document-tab-drag-{id}"))
+                .drag_value(nsh_core::drag::DragValue::new(id))
+                .on_drop(move |event: &DragEvent| {
+                    if let Some(from) = event.value.downcast_ref::<u64>() {
+                        app.reorder(*from, id);
+                    }
+                })
+                .child(tab)
+                .into_element()
+        },
+    );
+    let bar = chrome::row()
+        .test_id("tab-bar")
+        .h(px(36.))
+        .px(px(8.))
+        .when(cfg!(target_os = "macos"), |bar| {
+            bar.pl(move || px(if app.history_open.get() { 8. } else { 78. }))
+        })
+        .gap(px(4.))
+        .flex_shrink_0()
+        .chrome_surface()
+        .window_drag(true)
+        .child(
+            chrome::icon_toggle(
+                Icon::PanelLeft,
+                crate::i18n::ui_tr!("History"),
+                move || app.history_open.get(),
+                move || app.history_open.update(|v| *v = !*v),
             )
-            .on_click({
-                let app = app.clone();
-                move |ix, _, cx| {
-                    let ix = *ix;
-                    app.update(cx, |app, cx| app.set_active_tab(ix, cx));
-                }
-            })
-            .suffix(
-                h_flex()
+            .test_id("toggle-history"),
+        )
+        .child(
+            scroll().horizontal().min_w_0().flex_1().child(
+                nsh_base::tabs()
+                    .test_id("document-tabs")
+                    .orientation(nsh_core::geometry::Axis::Horizontal)
+                    .flex_row()
                     .items_center()
-                    .pr_2()
-                    .child(
-                        Button::new("new-diff-tab-button")
-                            .icon(gpui_kit::assets::IconName::GitCompare)
-                            .ghost()
-                            .small()
-                            .tooltip(format!(
-                                "{}{}",
-                                tr!("New comparison"),
-                                chrome::shortcut_suffix(&DiffTab, window)
-                            ))
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.new_diff_tab(None, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("new-tab-button")
-                            .icon(gpui_kit::assets::IconName::Plus)
-                            .ghost()
-                            .small()
-                            .tooltip(format!(
-                                "{}{}",
-                                tr!("New tab"),
-                                chrome::shortcut_suffix(&NewTab, window)
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.new_tab(window, cx);
-                            })),
-                    ),
+                    .h(px(32.))
+                    .accessibility_label("Documents")
+                    .child(tabs),
+            ),
+        )
+        .child(
+            chrome::icon_button(
+                Icon::Settings,
+                crate::i18n::ui_tr!("Settings…"),
+                move || app.settings_open.get(),
+                move || app.open_settings(),
             )
-            .into_any_element()
-    }
-}
-
-impl Render for HJsonApp {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The interface font size is the window's `rem` base, so `text_xs()` /
-        // `text_sm()` / … across every widget scales with one knob.
-        let ui_rem = crate::views::settings::settings(cx).ui_rem();
-        window.set_rem_size(px(ui_rem));
-
-        let tab_bar = self.render_tab_bar(window, cx);
-        let content = match self.tabs.get(self.active) {
-            Some(TabPage::Home(home)) => home.clone().into_any_element(),
-            Some(TabPage::Doc(doc_view)) => doc_view.clone().into_any_element(),
-            Some(TabPage::Diff(view)) => view.clone().into_any_element(),
-            None => div().into_any_element(),
-        };
-        let history = self.history_open.then(|| self.render_history_sidebar(cx));
-        let theme = cx.theme();
-
-        // Sidebar first, so it runs the full window height and the tab bar
-        // sits to its right (Finder-style), instead of the tab bar spanning
-        // across the top of an open sidebar.
-        h_flex()
-            .size_full()
-            // `items_stretch`, not `h_flex`'s default centering: the sidebar
-            // and the tab column fill the window height instead of floating
-            // at their intrinsic height.
-            .items_stretch()
-            .overflow_hidden()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .children(history)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(tab_bar)
-                    .child(div().flex_1().min_h_0().overflow_hidden().child(content)),
+            .test_id("settings-button"),
+        )
+        .child(
+            chrome::icon_button(
+                Icon::Compare,
+                crate::i18n::ui_tr!("New comparison"),
+                || false,
+                move || app.new_diff(None),
             )
-    }
+            .test_id("new-comparison"),
+        )
+        .child(
+            chrome::icon_button(
+                Icon::Plus,
+                crate::i18n::ui_tr!("New tab"),
+                || false,
+                move || app.new_tab(),
+            )
+            .test_id("new-tab"),
+        );
+    // Keep inactive pages mounted: editors retain undo, cursor and scroll state.
+    let pages = each(
+        move || app.tabs.get(),
+        |t| t.id,
+        move |tab, _| {
+            let t = tab.get_untracked();
+            let id = t.id;
+            // The keyed region keeps each page mounted. State remains owned by
+            // the tab; the components own only their view effects and controls.
+            let content = match t.page {
+                TabPage::Home => super::home::home_page()
+                    .on_import(move |action: &super::home::ImportAction| {
+                        super::home::import(app, *action)
+                    })
+                    .into_element(),
+                TabPage::Doc(doc) => {
+                    provide_context(doc);
+                    crate::views::doc::document_page().tab_id(id).into_element()
+                }
+                TabPage::Diff(diff) => {
+                    provide_context(diff);
+                    crate::views::diff::comparison_page()
+                        .tab_id(id)
+                        .into_element()
+                }
+            };
+            view()
+                .flex_1()
+                .min_h_0()
+                .app_class(move || {
+                    if app.active.get() == id {
+                        None
+                    } else {
+                        Some(SharedString::from("hidden"))
+                    }
+                })
+                .child(content)
+        },
+    );
+    view()
+        .flex_1()
+        .flex_row()
+        .min_h_0()
+        .bg(chrome::window_background)
+        .text_color(chrome::foreground)
+        .text_size(move || px(settings.with(|s| s.ui_rem() * 0.8125)))
+        .child(when(
+            move || app.history_open.get(),
+            super::history::history_panel,
+        ))
+        .child(
+            view()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(bar)
+                .child(view().flex_1().min_h_0().child(pages))
+                .child(when(
+                    move || !app.status.get().is_empty(),
+                    move || chrome::status(move || SharedString::from(app.status.get())),
+                )),
+        )
+        .into_element()
 }

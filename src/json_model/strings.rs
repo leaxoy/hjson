@@ -3,8 +3,11 @@
 use serde_json::Value;
 
 const MAX_DEPTH: usize = 128;
+
 const MAX_STRING_LAYERS: usize = 32;
+
 const MAX_DECODES: usize = 65_536;
+
 const MAX_PARSE_BYTES: usize = 64 * 1024 * 1024;
 
 struct Budget {
