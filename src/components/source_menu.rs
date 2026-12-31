@@ -8,7 +8,7 @@ use crate::{
 
 use nsh_core::element::desktop::{MenuItem, popup_menu};
 
-use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
+use nsh_core::file_dialog::FileFilter;
 
 use nsh_core::prelude::*;
 
@@ -42,10 +42,13 @@ fn run_load(app: HJsonApp, method: LoadMethod, target: Option<LoadSlot>) {
                     .and_then(|result| result)
             }
             LoadMethod::PickFile => {
-                match pick_paths(OpenDialog::files().filter(FileFilter::new("JSON", ["json"])))
+                match file_dialog()
+                    .filter(FileFilter::new("JSON", ["json"]))
+                    .open_files()
                     .await
                 {
-                    Ok(Some(paths)) => {
+                    // Cancelled: no paths.
+                    Ok(paths) => {
                         if let Some(path) = paths.into_iter().next() {
                             off_thread(move || document::from_file(path))
                                 .await
@@ -54,7 +57,6 @@ fn run_load(app: HJsonApp, method: LoadMethod, target: Option<LoadSlot>) {
                             return;
                         }
                     }
-                    Ok(None) => return,
                     Err(error) => Err(AppError::open_file(error)),
                 }
             }
@@ -254,12 +256,11 @@ mod tests {
 pub(crate) fn export(app: HJsonApp, text: String, name: String) {
     app.owner.run(|| {
         spawn(async move {
-            match pick_save_path(
-                SaveDialog::new()
-                    .file_name(name)
-                    .filter(FileFilter::new("JSON", ["json"])),
-            )
-            .await
+            match file_dialog()
+                .file_name(name)
+                .filter(FileFilter::new("JSON", ["json"]))
+                .save_file()
+                .await
             {
                 Ok(Some(path)) => {
                     let saved = off_thread(move || std::fs::write(path, text))

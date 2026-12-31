@@ -1,5 +1,6 @@
 use super::*;
 use crate::components::icons::Icon;
+use nsh_base::EditorChange;
 
 #[derive(Clone, PartialEq, Props)]
 pub(super) struct RawPanelProps {
@@ -152,7 +153,8 @@ pub(super) fn RawPanel(props: RawPanelProps) -> impl IntoElement {
                 .on_focus(move || state.raw_focused.set(true))
                 .on_blur(move || state.raw_focused.set(false))
                 .decorations(move || json_text::syntax_decorations(&state.raw.get()))
-                .on_change(move |text: &SharedString| {
+                .on_change(move |change: &EditorChange| {
+                    let text = &change.value;
                     state.raw.set(text.to_string());
                     state.sync(text.to_string());
                 }),

@@ -1,5 +1,5 @@
 use super::*;
-use nsh_base::{EditorDecoration, EditorGutterMark};
+use nsh_base::{EditorChange, EditorDecoration, EditorGutterMark};
 
 #[derive(Clone, PartialEq, Props)]
 pub(super) struct ComparisonSideProps {
@@ -80,10 +80,11 @@ pub(super) fn ComparisonSide(props: ComparisonSideProps) -> impl IntoElement {
                 })
                 .highlighting(false)
                 .read_only(move || state.result.get().is_some())
-                .on_change(move |v: &SharedString| {
+                .on_change(move |change: &EditorChange| {
                     if state.result.get_untracked().is_none() {
-                        state.text[side].set(v.to_string());
-                        displayed.set(v.to_string());
+                        let v = change.value.to_string();
+                        state.text[side].set(v.clone());
+                        displayed.set(v);
                     }
                 })
                 .decorations(move || decorations(state, side, &displayed.get())),

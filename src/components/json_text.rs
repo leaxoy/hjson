@@ -3,7 +3,9 @@
 //! This is a typed builder adapter, not a separate component: callers keep
 //! EditorElement's ref, decorations, focus and change APIs.
 use crate::views::settings;
-use nsh_base::{Editor, EditorDecoration, EditorElement, EditorPosition, EditorRange};
+use nsh_base::{
+    Editor, EditorChange, EditorDecoration, EditorElement, EditorPosition, EditorRange,
+};
 
 use nsh_core::prelude::*;
 
@@ -12,7 +14,9 @@ pub fn editor(value: Signal<String>, reference: &ComponentRef<Editor>) -> Editor
     nsh_base::editor()
         .component_ref(reference)
         .value(move || SharedString::from(value.get()))
-        .on_change(move |v: &SharedString| value.set(v.to_string()))
+        .on_change(move |change: &EditorChange| {
+            value.set(change.value.to_string());
+        })
         .language("json")
         .highlighting(false)
         .decorations(move || syntax_decorations(&value.get()))

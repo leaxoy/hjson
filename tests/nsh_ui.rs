@@ -309,11 +309,11 @@ fn home_action_contents_are_vertically_centered() {
 fn document_divider_is_visible_and_keeps_native_resize_handle() {
     use nsh_core::geometry::{point, px};
     let mut app = tree_test_app(r#"{"a":1,"nested":{"b":2}}"#);
-    app.wait_for_within("role:adjustable[Raw / Tree]", Duration::from_secs(3))
+    app.wait_for_within("role:splitter[Raw / Tree]", Duration::from_secs(3))
         .unwrap();
     let handle = app
         .screen()
-        .layout("role:adjustable[Raw / Tree]")
+        .layout("role:splitter[Raw / Tree]")
         .unwrap()
         .unwrap();
     assert!(
@@ -335,7 +335,7 @@ fn document_divider_is_visible_and_keeps_native_resize_handle() {
         matches!(style.background_color, Some(0xd0d0d0ff | 0x50545aff)),
         "{style:?}"
     );
-    app.hover("role:adjustable[Raw / Tree]").unwrap();
+    app.hover("role:splitter[Raw / Tree]").unwrap();
     assert_eq!(
         app.screen()
             .view_style(&selector)
@@ -354,7 +354,7 @@ fn document_divider_is_visible_and_keeps_native_resize_handle() {
         .width
         .0;
     app.drag(
-        "role:adjustable[Raw / Tree]",
+        "role:splitter[Raw / Tree]",
         point(px(100.), px(0.)),
         nsh_testing::DragOptions::default(),
     )
@@ -372,7 +372,7 @@ fn document_divider_is_visible_and_keeps_native_resize_handle() {
     for pane in [1, 2, 0] {
         app.press(&format!("id:pane-mode-{pane}")).unwrap();
         assert_eq!(
-            app.screen().count("role:adjustable[Raw / Tree]").unwrap(),
+            app.screen().count("role:splitter[Raw / Tree]").unwrap(),
             usize::from(pane == 0)
         );
     }
@@ -500,7 +500,9 @@ fn url_import_uses_nsh_fetch_and_retains_title_and_reload() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].method, "GET");
     assert_eq!(requests[0].url, url);
-    assert!(requests[0].follow_redirects);
+    // NSH 0.12's engine follows redirects itself (re-checking access per hop),
+    // so the hop it hands to the network stack must not follow them again.
+    assert!(!requests[0].follow_redirects);
     app.press("id:doc-reload").unwrap();
     let label = app
         .menu()
@@ -606,11 +608,11 @@ fn file_picker_and_export_round_trip() {
     let source = std::env::temp_dir().join(format!("hjson-picker-{}.json", std::process::id()));
     let output = std::env::temp_dir().join(format!("hjson-export-{}.json", std::process::id()));
     std::fs::write(&source, r#"{"exported":42}"#).unwrap();
-    app.on_pick_paths(vec![source.clone()]).unwrap();
+    app.on_open_dialog(vec![source.clone()]).unwrap();
     app.press_key("mod+o").unwrap();
     app.wait_for_within("id:doc-editor", Duration::from_secs(3))
         .unwrap();
-    app.on_pick_save_path(Some(output.clone())).unwrap();
+    app.on_save_dialog(Some(output.clone())).unwrap();
     app.press("id:doc-export").unwrap();
     let label = app.menu().unwrap()[0].label.clone();
     app.choose_menu_item(&label).unwrap();
